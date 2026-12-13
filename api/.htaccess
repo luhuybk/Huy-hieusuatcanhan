@@ -1,4 +1,5 @@
 # index.php và webhook.php gọi được từ ngoài. Cấu hình và dữ liệu thì không.
+# xuat.php: cổng tải bản sao dữ liệu để sao lưu, chỉ nhận POST kèm khoá (sai khoá → 404).
 
 <FilesMatch "^(config.*\.php|.*\.sqlite.*|.*\.db)$">
   Require all denied
