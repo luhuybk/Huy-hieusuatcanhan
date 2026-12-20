@@ -53,6 +53,7 @@ function renderSide(){
        ['ideas','💡','Ý tưởng', 0],
        ['journey','🌱','Hành trình', 0],
        ['insights','🧭','Sổ bài học', 0],
+       ['pledges','🤝','Cam kết', 0],
        ['weight','⚖︎','Cân nặng', 0],
        ['money','₫','Sổ tiền', 0],
        ['board','▦','Giao việc', nLate],
@@ -2571,6 +2572,53 @@ function vInsights(){
     if (S.showOffInsight) h += insightBlock(off);
   }
   return h + `<div style="height:56px"></div>`;
+}
+
+/* ---------------- SỔ CAM KẾT ----------------
+   Mỗi cam kết một thẻ: chữ cam kết in hoa ở trên cùng, rồi tới con số đang
+   giữ được bao nhiêu ngày — mở ra là thấy lời đã hứa trước, thành tích sau.
+   Lần tái phạm chỉ ghi ngày và chuyện đã xảy ra, mới nhất lên đầu. */
+function pledgeCard(o){
+  const st = pledgeStats(o), a = areaOf(o.areaId);
+  const slips = pledgeSlips(o).reverse();
+  const nowTxt = st.last === today() ? 'vừa tái phạm hôm nay'
+    : st.now === 0 ? 'hứa hôm nay' : 'ngày giữ lời';
+  return `<div class="card pl${o.strict ? ' strict' : ''}${st.last === today() ? ' hot' : ''}">
+    <div class="plhd" data-act="editPledge" data-id="${o.id}">
+      <div class="plt">${nl(o.text)}</div>
+      <div class="dim">${esc(PLEDGE_WHO[o.who])} · cam kết ${fmtDate(o.date)}${a ? ' · ' + esc(a.name) : ''}</div>
+    </div>
+    ${o.strict ? `<div class="plrule">🔒 Không ngoại lệ — tái phạm vì bất kỳ lý do gì cũng là sai</div>` : ''}
+    <div class="plstat">
+      <div class="pls"><b>${st.now}</b><span>${nowTxt}</span></div>
+      <div class="pls${st.slips ? ' bad' : ''}"><b>${st.slips}</b><span>lần tái phạm</span></div>
+      <div class="pls"><b>${st.best}</b><span>ngày giữ lâu nhất</span></div>
+    </div>
+    ${o.consequence ? `<div class="plline"><b>Nếu tái phạm:</b> ${nl(o.consequence)}</div>` : ''}
+    ${o.story || o.before ? `<div class="plline dim">${o.before ? `Trước khi cam kết đã dính ${o.before} lần. ` : ''}${
+      o.story ? nl(o.story) : ''}</div>` : ''}
+    <button class="btn full plbtn" data-act="pledgeSlip" data-id="${o.id}">✕ Ghi một lần tái phạm</button>
+    ${slips.length ? `<div class="plslips">${slips.map((x, i) => `
+      <div class="plsl" data-act="editSlip" data-id="${o.id}" data-k="${esc(x.id)}">
+        <span class="pln">Lần ${slips.length - i}</span>
+        <span class="grow"><b>${fmtDate(x.date)}</b>${x.note ? ' — ' + esc(x.note) : ''}</span>
+      </div>`).join('')}</div>` : ''}
+  </div>`;
+}
+function vPledges(){
+  const list = pledgeList(S.area);
+  const addBtn = `<button class="btn pri" data-act="addPledge">🤝 Ghi một cam kết</button>`;
+  if (!list.length && pledges().length) return `<div class="empty"><b>Mảng này chưa có cam kết riêng</b>
+    Các mảng khác có ${pledges().length} cam kết.
+    <div class="btns" style="justify-content:center;margin-top:14px">
+      <button class="btn" data-act="area" data-id="all">Xem tất cả</button>${addBtn}</div></div>`;
+  if (!list.length) return `<div class="empty"><b>Sổ cam kết còn trống</b>
+    Ghi những điều hai vợ chồng đã thống nhất sẽ không tái phạm nữa.<br>
+    Ví dụ: <i>“Không chat trên nhóm khi đang vận hành gym.”</i><br>
+    Đã hứa là giữ — tái phạm vì bất kỳ lý do gì cũng là sai.
+    <div class="btns" style="justify-content:center;margin-top:14px">${addBtn}</div></div>`;
+  return `<div class="btns" style="margin-bottom:12px">${addBtn.replace('btn pri', 'btn pri grow')}</div>`
+    + list.map(pledgeCard).join('') + `<div style="height:56px"></div>`;
 }
 
 /* ---------------- CÂN NẶNG ---------------- */

@@ -27,6 +27,7 @@ const TITLES = {
   review:['Ôn lại tuần','Nhìn lại 7 ngày qua'],
   journey:['Hành trình phát triển','Lỗi lầm, bài học, và thứ rút ra được'],
   insights:['Sổ bài học','Điều đã nhận ra — xếp theo mức quan trọng'],
+  pledges:['Sổ cam kết','Đã hứa là giữ — tái phạm là sai, không có ngoại lệ'],
   weight:['Cân nặng','Mỗi sáng một lần cân — nhìn xu hướng, không nhìn từng ngày'],
   myday:['Lịch của tôi','Việc trong ngày — theo giờ'],
   settings:['Cài đặt','Dữ liệu, nhắc nhở, đồng bộ']
@@ -40,7 +41,7 @@ let _renderKey = '';
    không phải lần nào cũng bị đá về Tổng quan. Chỉ là tiện ích của riêng
    máy này nên để localStorage; đọc/ghi hỏng thì thôi, không sao cả. */
 const VIEW_KEY = 'lifehub.view';
-const VIEWS = ['dash','people','person','work','ideas','daily','journey','insights','weight','board',
+const VIEWS = ['dash','people','person','work','ideas','daily','journey','insights','pledges','weight','board',
                'review','occasions','calendar','inbox','staff','myday','money','settings'];
 function viewSave(){
   try { localStorage.setItem(VIEW_KEY, JSON.stringify({v:S.view, p:S.personId || '', s:S.staffId || ''})); } catch(e){}
@@ -70,6 +71,7 @@ function render(){
     else if (v === 'daily')    html = vDaily();
     else if (v === 'journey')  html = vJourney();
     else if (v === 'insights') html = vInsights();
+    else if (v === 'pledges')  html = vPledges();
     else if (v === 'weight')   html = vWeight();
     else if (v === 'board')    html = vBoard();
     else if (v === 'review')   html = vReview();
@@ -1750,6 +1752,87 @@ function delInsight(id){
     o.deleted = true; stamp(o); save(); closeModal(); render(); toast('Đã xoá');
   });
 }
+/* ---------------- sổ cam kết ---------------- */
+const pledgeFields = () => [
+  /* hiện IN HOA như Sổ bài học — chữ lưu vẫn y như gõ */
+  {k:'text', label:'Cam kết', type:'textarea', voice:true, upper:true,
+   ph:'vd: không chat trên nhóm khi đang vận hành gym',
+   hint:'viết thành một câu rõ ràng, đọc là biết thế nào là tái phạm'},
+  {k:'who',  label:'Ai cam kết', type:'select', half:true, opts:Object.entries(PLEDGE_WHO)},
+  {k:'date', label:'Ngày cam kết', type:'date', half:true},
+  {k:'strict', label:'Khi tái phạm', type:'select',
+   opts:[['yes', '🔒 Không ngoại lệ — lý do gì cũng là sai'], ['', 'Có xét hoàn cảnh']]},
+  {k:'consequence', label:'Nếu tái phạm thì', req:false,
+   ph:'điều hai người đã thống nhất, nếu có'},
+  {k:'before', label:'Trước đó đã dính mấy lần', type:'number', half:true, ph:'0'},
+  {k:'areaId', label:'Mảng việc', type:'select', half:true, opts:areaOpts()},
+  {k:'story', label:'Chuyện gì dẫn tới cam kết này', type:'textarea', voice:true, req:false,
+   ph:'đã xảy ra mấy lần, vì sao hai người thống nhất như vậy'}
+];
+function pledgeNorm(v){
+  v.strict = v.strict === 'yes';
+  v.before = Math.max(0, Math.round(+v.before || 0));
+  if (!v.date) v.date = today();
+  return v;
+}
+const pledgeVals = o => Object.assign({}, o, {strict:o.strict ? 'yes' : ''});
+function addPledge(){
+  openForm({title:'Ghi một cam kết', fields:pledgeFields(),
+    values:{who:'vo', date:today(), strict:'yes', before:'', areaId:S.area === 'all' ? '' : S.area},
+    onSave(v){
+      const o = Object.assign({id:uid(), story:'', consequence:'', areaId:'', slips:[], createdAt:today()}, pledgeNorm(v));
+      db.pledges.push(stamp(o)); save();
+      S.view = 'pledges'; render();
+      toast('Đã ghi cam kết — bắt đầu đếm ngày giữ lời');
+    }});
+}
+function editPledge(id){
+  const o = db.pledges.find(x => x.id === id); if (!o) return;
+  openForm({title:'Sửa cam kết', fields:pledgeFields(), values:pledgeVals(o),
+    extra:`<button type="button" class="btn full dngr" style="margin-bottom:10px"
+        data-act="delPledge" data-id="${id}">Xoá cam kết này</button>`,
+    onSave(v){ Object.assign(o, pledgeNorm(v)); stamp(o); save(); render(); }});
+}
+function delPledge(id){
+  const o = db.pledges.find(x => x.id === id); if (!o) return;
+  confirmBox('Xoá hẳn cam kết này cùng mọi lần tái phạm đã ghi?', () => {
+    o.deleted = true; stamp(o); save(); closeModal(); render(); toast('Đã xoá');
+  });
+}
+/* Ghi (hoặc sửa) một lần tái phạm. Cam kết "không ngoại lệ" thì form không
+   có ô lý do — chỉ hỏi chuyện gì đã xảy ra, đúng như đã thống nhất. */
+function pledgeSlip(id, slipId){
+  const o = db.pledges.find(x => x.id === id); if (!o) return;
+  const old = slipId ? (o.slips || []).find(x => x.id === slipId) : null;
+  if (slipId && !old) return;
+  openForm({title:old ? 'Sửa lần tái phạm' : 'Ghi một lần tái phạm',
+    top:`<div class="plrule" style="margin:0 0 12px">${o.strict ? '🔒 ' : ''}<span style="text-transform:uppercase">${nl(o.text)}</span>${
+      o.strict ? '<br><span style="font-weight:500">Đã thống nhất: dù lý do gì cũng là sai.</span>' : ''}</div>`,
+    fields:[
+      {k:'date', label:'Ngày tái phạm', type:'date'},
+      {k:'note', label:'Chuyện gì đã xảy ra', type:'textarea', voice:true, req:false,
+       ph:'vd: nhắn chuyện riêng lên nhóm lúc 9h tối',
+       hint:o.strict ? 'chỉ ghi việc đã xảy ra — không cần ghi lý do' : 'ghi việc đã xảy ra và hoàn cảnh lúc đó'}
+    ],
+    values:old ? {date:old.date, note:old.note} : {date:today(), note:''},
+    extra:old ? `<button type="button" class="btn full dngr" style="margin-bottom:10px"
+        data-act="delSlip" data-id="${id}" data-k="${esc(old.id)}">Xoá lần tái phạm này</button>` : '',
+    onSave(v){
+      const date = v.date || today(), note = String(v.note || '').trim();
+      if (!Array.isArray(o.slips)) o.slips = [];
+      if (old) Object.assign(old, {date, note});
+      else o.slips.push({id:uid(), date, note});
+      stamp(o); save(); render();
+      if (!old) toast('Đã ghi lần tái phạm thứ ' + o.slips.length + ' — đếm lại từ 0');
+    }});
+}
+function delSlip(id, slipId){
+  const o = db.pledges.find(x => x.id === id); if (!o) return;
+  confirmBox('Xoá lần tái phạm này? Chỉ nên xoá khi ghi nhầm.', () => {
+    o.slips = (o.slips || []).filter(x => x.id !== slipId);
+    stamp(o); save(); closeModal(); render(); toast('Đã xoá lần tái phạm');
+  });
+}
 function insightFromJourney(jid){
   const j = db.journey.find(x => x.id === jid); if (!j) return;
   const had = insightOfJourney(jid);
@@ -2511,6 +2594,7 @@ document.addEventListener('click', e => {
       else if (S.view === 'daily') addRem();
       else if (S.view === 'journey') addJourney('hoc');
       else if (S.view === 'insights') addInsight();
+      else if (S.view === 'pledges') addPledge();
       else if (S.view === 'weight') { const k = $('#w_kg'); if (k){ window.scrollTo({top:0}); k.focus(); } }
       else if (S.view === 'board') addCard('idea');
       else quickAdd();
@@ -2666,6 +2750,7 @@ document.addEventListener('click', e => {
       else if (k === 'card'){ S.view = 'board'; render(); openCard(id); break; }
       else if (k === 'journey'){ S.view = 'journey'; S.journeytab = 'all'; render(); viewJourney(id); break; }
       else if (k === 'insight'){ openInsight(id); break; }
+      else if (k === 'pledge'){ S.view = 'pledges'; render(); editPledge(id); break; }
       else if (k === 'occasion'){ S.view = 'occasions'; }
       render(); break;
     }
@@ -2763,6 +2848,12 @@ document.addEventListener('click', e => {
     case 'editJourney': editJourney(id); break;
     case 'delJourney': delJourney(id); break;
     case 'addInsight':  addInsight(); break;
+    case 'addPledge':   addPledge(); break;
+    case 'editPledge':  editPledge(id); break;
+    case 'delPledge':   delPledge(id); break;
+    case 'pledgeSlip':  pledgeSlip(id); break;
+    case 'editSlip':    pledgeSlip(id, el.dataset.k); break;
+    case 'delSlip':     delSlip(id, el.dataset.k); break;
     case 'editInsight': editInsight(id); break;
     case 'openInsight': openInsight(id); break;
     case 'delInsight':  delInsight(id); break;

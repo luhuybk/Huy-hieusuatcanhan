@@ -376,7 +376,7 @@ function toast(msg, ms){
    máy chủ, để biết web đã kéo bản mới về chưa hay chỉ là máy mình còn giữ
    bản cũ. Dạng: ngày.lần-trong-ngày — so bằng buildNewer() trong app.js,
    phần ngày so bằng chữ còn phần lần-trong-ngày so bằng số. */
-const APP_BUILD = '2026-10-26.1';
+const APP_BUILD = '2026-12-20.1';
 
 /* Giờ trong header Last-Modified của máy chủ → "14:32 21/08/2026" */
 function httpTime(v){
@@ -389,12 +389,12 @@ function httpTime(v){
 /* ---------------- kho dữ liệu ---------------- */
 const KEY = 'lifehub.v2';
 const OLD  = 'lifehub.v1';
-const COLLECTIONS = ['people','gifts','tasks','ideas','cards','staff','areas','occasions','inbox','reminders','feeds','journey','insights','weights','wgoal','ideagroups'];
+const COLLECTIONS = ['people','gifts','tasks','ideas','cards','staff','areas','occasions','inbox','reminders','feeds','journey','insights','weights','wgoal','ideagroups','pledges'];
 
 function blank(){
   return {
     people:[], gifts:[], tasks:[], ideas:[], cards:[], staff:[], areas:[], occasions:[], inbox:[],
-    reminders:[], feeds:[], journey:[], insights:[], weights:[], wgoal:[], ideagroups:[],
+    reminders:[], feeds:[], journey:[], insights:[], weights:[], wgoal:[], ideagroups:[], pledges:[],
     settings:{
       theme:'dark',
       notifyHour:8,
@@ -600,6 +600,21 @@ function ensure(){
     o.off = !!o.off;
     /* bản đầu có hẹn ngày và "hiện lúc giao việc", đã bỏ — dọn khỏi bản ghi */
     ['when','from','to','days','giao'].forEach(k => delete o[k]);
+    if (!o.text.trim()) o.deleted = true;
+  });
+  /* Sổ cam kết. Mất chữ cam kết thì không còn gì để giữ — coi như xoá.
+     Cam kết cũ chưa có cờ "không ngoại lệ" thì mặc định là có: cả sổ này
+     sinh ra là để không xét lý do. Từng lần tái phạm phải có ngày, không
+     thì không biết đếm lại từ đâu. */
+  db.pledges.forEach(o => {
+    ['text','story','consequence','areaId','createdAt'].forEach(k => { if (typeof o[k] !== 'string') o[k] = ''; });
+    if (!PLEDGE_WHO[o.who]) o.who = 'vo';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(o.date || ''))) o.date = o.createdAt || today();
+    o.before = Math.max(0, Math.round(+o.before || 0));
+    o.strict = o.strict !== false;
+    o.slips = (Array.isArray(o.slips) ? o.slips : [])
+      .filter(x => x && /^\d{4}-\d{2}-\d{2}$/.test(String(x.date || '')))
+      .map(x => ({id:String(x.id || uid()), date:x.date, note:typeof x.note === 'string' ? x.note : ''}));
     if (!o.text.trim()) o.deleted = true;
   });
   /* Cân nặng. Một ngày một bản ghi, id suy ra từ chính ngày đó — cân trên
@@ -1937,6 +1952,33 @@ function insightList(areaId, off){
     .sort(insightCmp);
 }
 /* ============================================================
+   SỔ CAM KẾT — "không ngoại lệ"
+   Những điều hai vợ chồng đã thống nhất sẽ không tái phạm. Cam kết loại
+   "không ngoại lệ" thì tái phạm vì bất kỳ lý do gì cũng là sai: lúc ghi lại
+   chỉ hỏi chuyện gì đã xảy ra, không có ô lý do để bào chữa. Thước đo là số
+   ngày giữ được lời kể từ lúc hứa (hoặc từ lần tái phạm gần nhất).
+   ============================================================ */
+const PLEDGE_WHO = {vo:'Vợ', minh:'Mình', ca2:'Cả hai vợ chồng'};
+function pledges(){ return alive(db.pledges); }
+/* cam kết không gắn mảng là chuyện chung — lọc mảng nào cũng vẫn hiện */
+function pledgeList(areaId){
+  const A = areaId === undefined ? 'all' : areaId;
+  return pledges().filter(o => A === 'all' || !o.areaId || o.areaId === A)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.id).localeCompare(String(a.id)));
+}
+const pledgeSlips = o => (o.slips || []).slice().sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+/* Đang giữ được bao nhiêu ngày, và lâu nhất từng giữ được bao nhiêu ngày.
+   Tái phạm ngay hôm hứa vẫn tính là một lần, chuỗi về 0. */
+function pledgeStats(o){
+  const sl = pledgeSlips(o).filter(x => x.date >= o.date);
+  const marks = [o.date, ...sl.map(x => x.date)];
+  const gap = (a, b) => Math.max(0, Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000));
+  const now = gap(marks[marks.length - 1], today());
+  let best = now;
+  for (let i = 1; i < marks.length; i++) best = Math.max(best, gap(marks[i - 1], marks[i]));
+  return {now, best, slips:(o.slips || []).length, last:sl.length ? sl[sl.length - 1].date : ''};
+}
+/* ============================================================
    CÂN NẶNG
    Cân mỗi sáng lên xuống 0,5–1,5 kg chỉ vì nước, muối, bữa tối hôm trước —
    không phải mỡ. Lấy hiệu của hai lần cân lẻ thì con số nhảy loạn, hôm nay
@@ -2187,6 +2229,12 @@ function searchAll(q, limit){
       sub:'Sổ bài học · ' + (o.off ? 'không còn đúng' : 'Module ' + o.lv),
       color:(areaOf(o.areaId)||{}).color || 'var(--acc)'}); });
 
+  pledges().forEach(o => { if (hit(o.text, o.story, o.consequence, areaName(o.areaId)))
+    out.push({kind:'pledge', id:o.id, title:o.text,
+      sub:'Cam kết · ' + PLEDGE_WHO[o.who] + ' · từ ' + fmtDate(o.date) +
+          (o.slips.length ? ' · tái phạm ' + o.slips.length + ' lần' : ''),
+      color:'var(--bad)'}); });
+
   ideas().forEach(i => { const g = ideaGroupOf(i);
     if (hit(i.title, i.detail, i.plan, g && g.name))
     out.push({kind:'idea', id:i.id, title:i.title,
@@ -2215,7 +2263,7 @@ function searchAll(q, limit){
 const KIND_LABEL = {person:'Người', task:'Việc', idea:'Ý tưởng', card:'Thẻ giao việc',
                     occasion:'Dịp', gift:'Trao đổi', birthday:'Sinh nhật',
                     staffBirthday:'Sinh nhật nhân viên', reminder:'Việc hằng ngày',
-                    journey:'Hành trình', insight:'Bài học'};
+                    journey:'Hành trình', insight:'Bài học', pledge:'Cam kết'};
 
 /* ============================================================
    SỔ TIỀN — gom mọi khoản đã ghi trong app về một dòng chảy
