@@ -249,7 +249,14 @@ function nthWeekday(int $y, int $mo, int $wd, string $ord): string {
   $t += ((($wd - (int)date('w', $t) + 7) % 7) + ((int)$ord - 1) * 7) * 86400;
   return (int)date('n', $t) === $mo ? date('Y-m-d', $t) : '';
 }
-function stepRepeat(string $iso, string $code): string {
+/* Ngày $d tháng $m năm $y; tháng không có ngày đó thì lấy ngày cuối tháng */
+function isoClamp(int $y, int $m, int $d): string {
+  $last = (int)date('t', mktime(0, 0, 0, $m, 1, $y));
+  return sprintf('%04d-%02d-%02d', $y, $m, min($d, $last));
+}
+/* $dom là ngày trong tháng mà việc hằng tháng / hằng năm thật sự muốn. Thiếu
+   nó thì đi qua tháng 2 một lần là việc "ngày 31" kẹt lại ở ngày 28 mãi. */
+function stepRepeat(string $iso, string $code, int $dom = 0): string {
   /* Hàng tháng theo THỨ: thứ 7 cuối cùng của tháng không phải một ngày cố
      định nên không cộng ngày ra được, phải dò lại trong tháng kế tiếp. */
   $ord = monthlyOrd($code);
@@ -266,21 +273,34 @@ function stepRepeat(string $iso, string $code): string {
   if ($unit === 'd') return date('Y-m-d', strtotime($iso . ' +' . $n . ' day'));
   if ($unit === 'w') return date('Y-m-d', strtotime($iso . ' +' . (7 * $n) . ' day'));
 
-  $months = $unit === 'm' ? $n : 12 * $n;
-  $day = (int)substr($iso, 8, 2);
-  $t = strtotime($iso . ' +' . $months . ' month');
   /* 31/1 cộng một tháng phải ra 28/2, chứ PHP mặc định nhảy sang 3/3 */
-  if ((int)date('j', $t) < $day) $t = strtotime(date('Y-m-01', $t) . ' -1 day');
-  return date('Y-m-d', $t);
+  $mo = (int)substr($iso, 5, 2) - 1 + ($unit === 'm' ? $n : 12 * $n);
+  return isoClamp((int)substr($iso, 0, 4) + intdiv($mo, 12), $mo % 12 + 1,
+                  $dom > 0 ? $dom : (int)substr($iso, 8, 2));
 }
 function isRepeat($code): bool { return (bool)preg_match('/^([dwmy]\d+|mw[1-4L])$/', (string)$code); }
-function nextRepeat(string $iso, string $code): string {
+/* Ngày trong tháng mà việc này muốn — bản song sinh của domOf() trong
+   js/state.js. 0 = loại lặp không cần (theo ngày, tuần, thứ). */
+function domOf(array $t): int {
+  if (!preg_match('/^[my]\d/', (string)($t['repeat'] ?? ''))) return 0;
+  $d = (int)($t['dom'] ?? 0);
+  return $d > 0 ? $d : (int)substr((string)($t['due'] ?? ''), 8, 2);
+}
+function nextRepeat(string $iso, string $code, int $dom = 0): string {
   if (!isRepeat($code)) return '';
   $today = date('Y-m-d');
   $base  = $iso !== '' ? $iso : $today;
   $guard = 0;
   /* luôn nhảy tới mốc trong tương lai — bỏ lỡ mấy kỳ cũng không bị dồn việc */
-  do { $base = stepRepeat($base, $code); } while ($base < $today && ++$guard < 400);
+  do { $base = stepRepeat($base, $code, $dom); } while ($base < $today && ++$guard < 400);
+  return $base;
+}
+/* Hạn kế tiếp SAU KHI làm xong: phải nằm sau hôm nay. Việc hằng ngày trễ một
+   hôm mà xong lại hẹn đúng hôm nay thì mai nó vẫn trễ, đuổi mãi không kịp. */
+function nextAfterDone(string $iso, string $code, int $dom = 0): string {
+  $base = nextRepeat($iso, $code, $dom);
+  $today = date('Y-m-d'); $guard = 0;
+  while ($base !== '' && $base <= $today && ++$guard < 4000) $base = stepRepeat($base, $code, $dom);
   return $base;
 }
 
@@ -436,27 +456,37 @@ function doTaskDone(string $kind, string $id): array {
            : (isRepeat($t['repeat'] ?? '') ? taskDoneTodayPhp($t) : !empty($t['done']));
   if ($already) return ['ok' => true, 'already' => true, 'rolled' => '', 'streak' => 0];
 
-  $rolled = ''; $streak = 0;
+  $rolled = ''; $streak = 0; $today = date('Y-m-d');
   /* Việc lặp lại KHÔNG được đánh dấu xong vĩnh viễn — xong kỳ này thì hạn
      nhảy sang kỳ sau và chuỗi 🔥 cộng thêm một, đúng như bấm tick trong app. */
   if ($kind === 'tasks' && isRepeat($t['repeat'] ?? '')) {
     $due    = substr((string)($t['due'] ?? ''), 0, 10);
-    $onTime = $due === '' || $due >= date('Y-m-d');
+    $onTime = $due === '' || $due >= $today;
     $streak = ($onTime ? (int)($t['streak'] ?? 0) : 0) + 1;
     $log    = array_map('strval', (array)($t['doneLog'] ?? []));
-    $log[]  = date('Y-m-d');
+    $log[]  = $today;
     $t['streak']     = $streak;
     $t['bestStreak'] = max((int)($t['bestStreak'] ?? 0), $streak);
     $t['doneLog']    = array_slice($log, -80);
-    $t['doneAt']     = date('Y-m-d');
-    $t['due']        = $rolled = nextRepeat($due, (string)$t['repeat']);
+    $t['doneAt']     = $today;
+    /* Ghi đủ những gì app ghi khi tick. Thiếu prevDue thì bấm Xong ở đây rồi
+       bỏ tick trong app, hạn nhảy về một kỳ cũ nào đó chứ không phải kỳ này. */
+    $t['doneTime']   = $today . ' ' . date('H:i');
+    $t['prevDue']    = $due !== '' ? $due : $today;
+    $t['prevPushes'] = (int)($t['pushes'] ?? 0);
+    $t['pushes']     = 0;
+    $t['dom']        = domOf($t);
+    $t['due']        = $rolled = nextAfterDone($due, (string)$t['repeat'], $t['dom']);
   }
-  elseif ($kind === 'tasks') { $t['done'] = true;   $t['doneAt'] = date('Y-m-d'); }
+  elseif ($kind === 'tasks') {
+    $t['done'] = true; $t['doneAt'] = $today; $t['doneTime'] = $today . ' ' . date('H:i');
+    $t['doneLog'] = array_merge(array_map('strval', (array)($t['doneLog'] ?? [])), [$today]);
+  }
   else {
     /* Thẻ giao việc: nút này nằm trong group của CHỦ, nên bấm nó vừa là
        "xong" vừa là "mình duyệt". Thiếu mốc duyệt thì thẻ nằm lại mãi trong
        mục Đã giao đi → Chờ bạn kiểm, trong khi chính mình vừa tick nó. */
-    $t['col'] = 'done'; $t['doneAt'] = date('Y-m-d'); $t['okAt'] = date('Y-m-d');
+    $t['col'] = 'done'; $t['progress'] = 100; $t['doneAt'] = $today; $t['okAt'] = $today;
   }
   $t['snoozeUntil'] = '';                 // xong rồi thì mốc dời cũ hết nghĩa
   itemPut($kind, $id, $t);
@@ -771,6 +801,7 @@ function buildDigest(): array {
       $b = (string)($p['birthday'] ?? '');
       if (strlen($b) < 10) continue;
       $pmd = substr($b, 5, 5);
+      if ($pmd === '02-29' && !date('L')) $pmd = '02-28';      /* năm thường: nhắc ngày 28, y như trong app */
       if ($pmd === $md) { $bdToday[] = ($p['name'] ?? '') . $tag; continue; }
       for ($i = 1; $i <= 7; $i++)
         if ($pmd === date('m-d', strtotime("+$i day"))) { $bdSoon[] = ($p['name'] ?? '') . $tag . " ($i ngày nữa)"; break; }
@@ -866,10 +897,11 @@ function buildWork(): array {
   };
 
   if ($late) {
-    usort($late, function ($a, $b) { return strcmp((string)$a['due'], (string)$b['due']); });
+    /* ngày đã dời riêng của kỳ này, không phải hạn gốc — cùng ngày với lúc lọc ở trên */
+    usort($late, function ($a, $b) { return strcmp(taskDayPhp($a), taskDayPhp($b)); });
     $lines[] = '🔴 <b>Trễ hạn (' . count($late) . ')</b>';
     foreach (array_slice($late, 0, 8) as $t) {
-      $d = (int)floor((strtotime($today) - strtotime(substr((string)$t['due'], 0, 10))) / 86400);
+      $d = (int)floor((strtotime($today) - strtotime(taskDayPhp($t))) / 86400);
       $lines[] = $mark($t) . ' <i>— trễ ' . $d . ' ngày</i>';
     }
     if (count($late) > 8) $lines[] = '   … và ' . (count($late) - 8) . ' việc nữa';
@@ -1415,6 +1447,8 @@ function tgWhy(): array {
 
       if ($kind === 'tasks' ? !empty($t['done']) : (string)($t['col'] ?? '') === 'done')
         $row['why'] = 'Đã đánh dấu xong — không nhắc nữa';
+      elseif (!$useSnooze && taskSkippedPhp($t))
+        $row['why'] = 'Kỳ này đã bỏ riêng — đợi kỳ sau';
       elseif ($useSnooze) {
         $when = snoozeAt($t);
         $key  = 'snz:' . $kind . ':' . ($t['id'] ?? '?') . ':' . $sn;

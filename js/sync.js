@@ -54,8 +54,14 @@ const Sync = (() => {
       id: row.item_id, updatedAt: row.updated_at, deleted: !!row.deleted
     });
     if (i < 0){ arr.push(remote); return 1; }
-    if ((arr[i].updatedAt || '') < remote.updatedAt){ arr[i] = remote; return 1; }
-    return 0;
+    const cur = arr[i];
+    if ((cur.updatedAt || '') >= remote.updatedAt) return 0;
+    /* Đổ nội dung mới vào ĐÚNG object đang có, đừng thay bằng object khác.
+       Biểu mẫu đang mở giữ đường dẫn tới object cũ: thay đi thì lúc bấm Lưu
+       chữ vừa gõ ghi vào một bản đã bị bỏ, và mất mà không báo gì. */
+    Object.keys(cur).forEach(k => { delete cur[k]; });
+    Object.assign(cur, remote);
+    return 1;
   }
 
   /* ============ đường 1: máy chủ của bạn ============ */
@@ -183,7 +189,7 @@ const Sync = (() => {
       if (changed) ensure();
       persist();
       setState('idle');
-      if (changed && window.render) render();
+      if (changed && window.renderSoft) renderSoft();
       if (!silent) toast(changed ? 'Đã đồng bộ · ' + changed + ' thay đổi' : 'Đã đồng bộ');
     } catch(e){
       setState('error', e.message || String(e));

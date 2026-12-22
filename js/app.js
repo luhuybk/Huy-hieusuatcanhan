@@ -10,6 +10,7 @@ const S = { view:'dash', q:'', personId:null, staffId:null, ideaFold:{__done:tru
                gọn — vào đây là để soi lịch định kỳ, không phải xem hôm nay. */
             showPlan:true, calList:false,
             reviewMonth:'', showOffInsight:false, openWhy:{}, sortInsight:false, movedInsight:'',
+            showOffPledge:false, openPledge:{}, allSlips:{},
             wrange:'90', wper:'week', wall:false,
             calMonth: today().slice(0,7), calDay: today(), moneyMonth: today().slice(0,7) };
 
@@ -84,6 +85,7 @@ function render(){
     else                       html = vSettings();
   } catch(e){ panic(e); return; }
   $('#view').innerHTML = html;
+  viewTyped = false;           /* ô vừa dựng lại hết, không còn chữ nào gõ dở */
   viewSave();
   try { renderSide(); } catch(e){}
 
@@ -109,13 +111,60 @@ function render(){
     || (v === 'insights' && S.sortInsight) ? 'none' : 'grid';
 
   const q = $('#q');
-  if (q) q.oninput = e => {
-    S.q = e.target.value; const pos = e.target.selectionStart;
-    render(); const n = $('#q'); if (n){ n.focus(); n.setSelectionRange(pos,pos); }
-  };
+  if (q) q.oninput = () => { S.q = q.value; $('#plist').innerHTML = peopleRows(); };
   window.scrollTo({top: keepScroll ? y : 0});
 }
 window.render = render;
+
+/* ---- vẽ lại vì chuyện KHÔNG phải mình vừa bấm ----
+   Dữ liệu từ máy khác về, hay đồng hồ sang ngày mới. Đang gõ dở trong một ô
+   nằm ngay trên màn (số ký, ghi chú ngày cân, giờ của một việc) hay đang kéo
+   một khối giờ thì phải chờ: vẽ lại lúc đó là mất đúng thứ đang làm, mà mất
+   vì một lượt đồng bộ chạy ngầm thì không ai đoán ra được vì sao.
+   Ô chỉ có con trỏ mà chưa gõ gì thì cứ vẽ, rồi trả con trỏ về chỗ cũ. */
+let viewTyped = false, softWait = false;
+document.addEventListener('input', e => {
+  dropAt = 0;                  /* gõ tiếp thì "bấm lần nữa để bỏ" không còn hiệu lực */
+  if (e.target.id !== 'q' && e.target.closest && e.target.closest('#view')) viewTyped = true;
+});
+function viewBusy(){
+  if (idDrag || tlDrag || viewTyped) return true;
+  const a = document.activeElement;
+  if (a && a.id === 'q' && a.value) return true;      /* đang tìm: dựng lại ô là đứt bộ gõ giữa chữ */
+  /* ô giờ, ô ngày: gõ được nửa chừng thì trình duyệt chưa báo gì cả */
+  return !!(a && a.tagName === 'INPUT' && /^(time|date|month)$/.test(a.type) && a.closest('#view'));
+}
+function renderSoft(){
+  if (viewBusy()){ softWait = true; return; }
+  softWait = false;
+  const a = document.activeElement, id = a && a.id && a.closest('#view') ? a.id : '';
+  const pos = id && typeof a.selectionStart === 'number' ? a.selectionStart : null;
+  render();
+  const n = id && document.getElementById(id);
+  if (n && n !== document.activeElement){
+    n.focus({preventScroll:true});
+    if (pos !== null) try { n.setSelectionRange(pos, pos); } catch(e){}
+  }
+}
+window.renderSoft = renderSoft;
+document.addEventListener('focusout', e => {
+  if (softWait && e.target.closest && e.target.closest('#view')) setTimeout(() => { if (softWait) renderSoft(); }, 400);
+});
+
+/* App mở qua đêm: thứ gì đang đứng ở "hôm nay" thì sáng ra phải theo ngày
+   mới. Không có nó thì màn Cân nặng vẫn để sẵn ngày hôm qua — sáng ra gõ số
+   ký rồi Lưu là đè mất lần cân hôm qua, mà hôm nay thì vẫn trống. */
+let dayOn = today();
+function dayRoll(){
+  const t = today(), was = dayOn;
+  if (t === was || viewBusy()) return false;
+  dayOn = t;
+  if (S.dailyDay === wdOf(was)) S.dailyDay = wdOf(t);
+  if (S.calDay === was){ if (S.calMonth === was.slice(0,7)) S.calMonth = t.slice(0,7); S.calDay = t; }
+  if (S.moneyMonth === was.slice(0,7)) S.moneyMonth = t.slice(0,7);
+  renderSoft();
+  return true;
+}
 
 function setSide(open){
   S.side = open;
@@ -124,12 +173,46 @@ function setSide(open){
 }
 
 /* ---------------- biểu mẫu ---------------- */
-function closeModal(){ Voice.stop(); $('#modals').innerHTML = ''; }
+function closeModal(){ Voice.stop(); formSnap = null; $('#modals').innerHTML = ''; }
+
+/* ---- đang ghi dở ----
+   Chụp lại mọi ô lúc biểu mẫu vừa mở; khác đi nghĩa là đã gõ gì đó. Bấm Esc,
+   chạm ra nền tối, hay lỡ tay ⌘K / ⌘J giữa chừng thì không được nuốt mất. */
+let formSnap = null, dropAt = 0;
+const formState = () => Array.from($('#modals').querySelectorAll('input,select,textarea')).map(el => el.value)
+  .concat(Array.from($('#modals').querySelectorAll('[data-pk].on,[data-seg].on')).map(b => b.dataset.pk || b.dataset.seg))
+  .join('\u0001');
+function formDirty(){
+  const cap = $('#cap');
+  if (cap) return !!cap.value.trim();
+  return formSnap !== null && !!$('#theform') && formState() !== formSnap;
+}
+/* Esc hay chạm nền tối: có chữ gõ dở thì phải làm hai lần mới bỏ. Nút Huỷ là
+   bấm có chủ ý nên vẫn đóng ngay. */
+function askClose(){
+  if (formDirty() && Date.now() - dropAt > 3000){
+    dropAt = Date.now();
+    toast('Đang ghi dở — bấm lần nữa để bỏ, hoặc bấm Lưu', 3000);
+    return;
+  }
+  dropAt = 0; closeModal();
+}
+/* Phím tắt mở hộp khác thì dừng hẳn, không có "bấm lần nữa" */
+function keepForm(){
+  if (!formDirty()) return false;
+  toast('Đang ghi dở — lưu hoặc huỷ xong rồi hãy mở cái khác');
+  return true;
+}
 
 /* Ô chữ đầu tiên của biểu mẫu (tên việc, tên ý tưởng…) cũng viết hoa chữ
    đầu. Trừ mấy ô mã máy — mã bot, id nhóm, đường dẫn — hoa một chữ là hỏng. */
 const NO_CAP = /token|chat|topic|url|link|mail|workspace|key|pass|code/i;
-function openForm({title, fields, values = {}, submit = 'Lưu', onSave, validate, extra, top}){
+/* Mấy cờ dùng chung cho từng ô: half (nửa hàng), hint, ph, voice, upper,
+   req:false (ô đầu được để trống), def, blank (ô số bỏ trống thì ra số này,
+   mặc định 0), quick (ô ngày có sẵn Hôm nay / Hôm qua / Hôm kia),
+   more (nằm trong phần "Thêm chi tiết", moreOpen = mở sẵn phần đó). */
+const QUICK_DAYS = [[0, 'Hôm nay'], [-1, 'Hôm qua'], [-2, 'Hôm kia']];
+function openForm({title, fields, values = {}, submit = 'Lưu', onSave, validate, extra, top, moreOpen}){
   const html = fields.map((f, fi) => {
     const v = values[f.k] != null ? values[f.k] : (f.def != null ? f.def : '');
     let inp;
@@ -139,7 +222,15 @@ function openForm({title, fields, values = {}, submit = 'Lưu', onSave, validate
         `<option value="${esc(o[0])}"${String(o[0])===String(v)?' selected':''}>${esc(o[1])}</option>`).join('') + `</select>`;
     else if (f.type === 'money')    inp = `<input id="f_${f.k}" inputmode="text" placeholder="${esc(f.ph||'vd: 300k, 1tr2, 250000')}" value="${v?esc(String(v)):''}">`;
     else if (f.type === 'number')   inp = `<input id="f_${f.k}" type="number" inputmode="numeric" placeholder="${esc(f.ph||'')}" value="${esc(v)}">`;
-    else if (f.type === 'date')     inp = `<input id="f_${f.k}" type="date" value="${esc(String(v).slice(0,10))}">`;
+    else if (f.type === 'date')     inp = `<input id="f_${f.k}" type="date" value="${esc(String(v).slice(0,10))}">` + (f.quick
+        ? `<div class="pick qday">${QUICK_DAYS.map(([n, l]) =>
+            `<button type="button" data-qday="${n}" data-for="f_${f.k}">${l}</button>`).join('')}</div>` : '');
+    /* chọn đúng MỘT trong vài mục: bày hết ra, chạm một lần là xong — nhanh
+       hơn ô thả xuống phải chạm mở rồi chạm chọn */
+    else if (f.type === 'seg')      inp = `<div class="pick seg" id="f_${f.k}">` + f.opts.map(o => {
+        const on = String(o[0]) === String(v);
+        return `<button type="button" data-seg="${esc(o[0])}" class="${on ? 'on' : ''}" aria-pressed="${on}">${esc(o[1])}</button>`;
+      }).join('') + `</div>`;
     else if (f.type === 'color')    inp = `<input id="f_${f.k}" type="color" value="${esc(v||'#5b8cff')}" style="height:44px;padding:4px">`;
     else if (f.type === 'tel')      inp = `<input id="f_${f.k}" type="tel" inputmode="tel" placeholder="${esc(f.ph||'')}" value="${esc(v)}">`;
     else if (f.type === 'time')     inp = `<input id="f_${f.k}" type="time" value="${esc(v || '')}">`;
@@ -175,14 +266,17 @@ function openForm({title, fields, values = {}, submit = 'Lưu', onSave, validate
       ? `<button type="button" class="mic" data-mic="f_${f.k}" title="Đọc thành chữ">🎤</button>` : '';
     return `<div class="f ${f.half?'half':''}"><label class="${mic?'miclbl':''}">${esc(f.label)}${mic}</label>${inp}${
       f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ''}</div>`;
-  }).join('');
+  });
+  const main = html.filter((_, i) => !fields[i].more).join(''), more = html.filter((_, i) => fields[i].more).join('');
 
   $('#modals').innerHTML = `
     <div class="ov" data-ovclose>
       <form class="sheet" id="theform">
         <h2>${esc(title)}</h2>
         ${top || ''}
-        <div class="fgrid">${html}</div>
+        <div class="fgrid">${main}</div>
+        ${more ? `${moreOpen ? '' : `<button type="button" class="btn full morebtn" data-more>＋ Thêm chi tiết</button>`}
+          <div class="fgrid"${moreOpen ? '' : ' hidden'} id="fmore">${more}</div>` : ''}
         ${extra || ''}
         <div class="btns" style="margin-top:4px">
           <button type="submit" class="btn pri grow">${esc(submit)}</button>
@@ -194,10 +288,34 @@ function openForm({title, fields, values = {}, submit = 'Lưu', onSave, validate
   /* ô ghi chú mở ra đã có sẵn chữ thì cao vừa đủ chữ, khỏi phải cuộn trong ô */
   $('#theform').querySelectorAll('textarea').forEach(taFit);
 
+  /* mấy nút ngày nhanh sáng theo đúng ngày đang điền trong ô */
+  const qdaySync = () => $('#theform').querySelectorAll('[data-qday]').forEach(b =>
+    b.classList.toggle('on', document.getElementById(b.dataset.for).value === addDays(today(), +b.dataset.qday)));
+  qdaySync();
+  $('#theform').addEventListener('input', qdaySync);
+
   /* chọn nhiều người + nút micro */
   $('#theform').addEventListener('click', e => {
     const pk = e.target.closest('[data-pk]');
     if (pk){ e.preventDefault(); pk.classList.toggle('on'); return; }
+    const sg = e.target.closest('[data-seg]');
+    if (sg){
+      sg.parentNode.querySelectorAll('[data-seg]').forEach(b => {
+        b.classList.toggle('on', b === sg); b.setAttribute('aria-pressed', String(b === sg)); });
+      return;
+    }
+    const qd = e.target.closest('[data-qday]');
+    if (qd){ document.getElementById(qd.dataset.for).value = addDays(today(), +qd.dataset.qday); qdaySync(); return; }
+    /* chỉ mở ra chứ không gấp lại: gấp một ô đang gõ sai là bấm Lưu mãi
+       không được mà chẳng thấy vì sao */
+    const mo = e.target.closest('[data-more]');
+    if (mo){
+      const box = $('#fmore'); box.hidden = false; mo.remove();
+      box.querySelectorAll('textarea').forEach(taFit);
+      const f1 = box.querySelector('input,textarea,select'); if (f1) f1.focus({preventScroll:true});
+      box.scrollIntoView({block:'nearest'});
+      return;
+    }
     const mic = e.target.closest('[data-mic]');
     if (mic){ e.preventDefault(); Voice.toggle(document.getElementById(mic.dataset.mic)); }
   });
@@ -259,9 +377,13 @@ function openForm({title, fields, values = {}, submit = 'Lưu', onSave, validate
         continue;
       }
       if (f.type === 'slots') continue;   /* chỗ gợi ý, không phải một trường */
+      if (f.type === 'seg'){
+        const b = el.querySelector('.on'); out[f.k] = b ? b.dataset.seg : '';
+        continue;
+      }
       let v = el.value.trim();
       if (f.type === 'money')  v = parseMoney(v);
-      if (f.type === 'number') v = v === '' ? 0 : +v;
+      if (f.type === 'number') v = v === '' ? (f.blank === undefined ? 0 : f.blank) : +v;
       out[f.k] = v;
     }
     if (fields[0] && !out[fields[0].k] && fields[0].req !== false){
@@ -287,8 +409,10 @@ function openForm({title, fields, values = {}, submit = 'Lưu', onSave, validate
     f0.focus();
     try { const n = f0.value.length; f0.setSelectionRange(n, n); } catch(e){}   /* ô số không đặt được con trỏ */
   }
+  formSnap = formState();
 }
 function confirmBox(text, onYes, label){
+  formSnap = null;
   $('#modals').innerHTML = `<div class="ov" data-ovclose><div class="sheet">
       <h2>${esc(text)}</h2>
       <div class="btns"><button class="btn dngr grow" id="yes">${esc(label||'Xoá')}</button>
@@ -470,6 +594,8 @@ function editTask(id){
          dời riêng của kỳ này thì con số vừa gõ không hiện ra ở đâu cả, và
          mình sẽ tưởng app nuốt mất thao tác. */
       const nv = normalizeTask(v), key = String(t.due || '').slice(0,10);
+      /* đổi hạn hay đổi kiểu lặp là chọn lại ngày trong tháng từ đầu */
+      if (String(nv.due || '').slice(0,10) !== key || nv.repeat !== t.repeat) nv.dom = 0;
       const moved = !!excAt(t, key);
       const touched = t.repeat && moved &&
                       (nv.remindAt !== t.remindAt || String(nv.due || '').slice(0,10) !== key);
@@ -499,7 +625,13 @@ function toggleTask(id){
      cho việc mình vừa tick xong. Nút Xong trên Telegram xưa nay đã xoá
      trường này rồi — bên app phải làm y hệt. */
   if (!t.done) t.snoozeUntil = '';
-  if (t.done){ t.done = false; t.doneAt = null; t.doneTime = ''; }
+  if (t.done){
+    /* gỡ luôn ngày đã ghi trong nhật ký — để sót thì tick rồi bỏ tick, "Ôn lại
+       tuần" vẫn đếm là đã xong */
+    const d0 = String(t.doneAt || '').slice(0,10), i = (t.doneLog || []).map(d => String(d).slice(0,10)).lastIndexOf(d0);
+    if (i >= 0) t.doneLog = t.doneLog.filter((_, k) => k !== i);
+    t.done = false; t.doneAt = null; t.doneTime = '';
+  }
   else if (t.repeat){
     const onTime = !t.due || dayDiff(t.due) >= 0;
     t.streak = (onTime ? (t.streak||0) : 0) + 1;
@@ -508,7 +640,8 @@ function toggleTask(id){
     t.doneAt = today(); t.doneTime = nowStamp();
     t.prevDue = t.due || today();
     t.prevPushes = t.pushes || 0; t.pushes = 0;   /* kỳ mới, đếm lại từ đầu */
-    t.due = nextRepeat(t.due || today(), t.repeat);
+    t.dom = domOf(t);
+    t.due = nextAfterDone(t.due || today(), t.repeat, t.dom);
     toast('Xong kỳ này · lần tới ' + fmtDate(t.due) + (t.streak > 1 ? ` · chuỗi ${t.streak} 🔥` : ''));
   } else { t.done = true; t.doneAt = today(); t.doneTime = nowStamp();
            t.doneLog = (t.doneLog||[]).concat(today()); }
@@ -890,7 +1023,7 @@ function inboxTo(kind, id){
     openForm({title:'Chuyển thành việc cần làm', fields:taskFields(),
       values:{title:first, note:body, prio:'mid', areaId:S.area === 'all' ? '' : S.area},
       onSave(v){
-        db.tasks.push(stamp(Object.assign({done:false, streak:0, bestStreak:0, doneLog:[], createdAt:today()}, v)));
+        db.tasks.push(stamp(Object.assign({done:false, streak:0, bestStreak:0, doneLog:[], createdAt:today()}, normalizeTask(v))));
         finish('việc cần làm'); toast('Đã tạo việc');
       }});
   }
@@ -920,7 +1053,7 @@ function inboxTo(kind, id){
         {k:'date', label:'Ngày', type:'date', half:true},
         {k:'text', label:'Nội dung', type:'textarea', req:false, voice:true}
       ],
-      values:{kind:'meet', date:(n.createdAt||'').slice(0,10) || today(), text:n.text},
+      values:{kind:'meet', date:localDay(n.createdAt) || today(), text:n.text},
       onSave(v){
         const p = db.people.find(x => x.id === v.personId); if (!p) return;
         p.logs = p.logs || [];
@@ -936,7 +1069,7 @@ const occFields = () => [
   {k:'title', label:'Tên dịp', ph:'Giỗ ông nội, Kỷ niệm cưới…'},
   {k:'cal',   label:'Loại lịch', type:'select', half:true,
     opts:[['solar','Dương lịch'], ['lunar','Âm lịch (giỗ, Tết…)']]},
-  {k:'remind',label:'Nhắc trước (ngày)', type:'number', half:true},
+  {k:'remind',label:'Nhắc trước (ngày)', type:'number', half:true, blank:7, ph:'7'},
   {k:'day',   label:'Ngày', type:'number', half:true, ph:'1-31'},
   {k:'month', label:'Tháng', type:'number', half:true, ph:'1-12'},
   {k:'personIds', label:'Người liên quan', type:'people'},
@@ -955,7 +1088,7 @@ function addOcc(preset){
     onSave(v){
       v.day = Math.max(1, Math.min(31, +v.day || 1));
       v.month = Math.max(1, Math.min(12, +v.month || 1));
-      v.remind = Math.max(0, +v.remind || 7);
+      v.remind = Math.max(0, Math.min(60, Math.round(+v.remind)));     /* 0 = chỉ nhắc đúng ngày */
       db.occasions.push(stamp(v));
       save(); closeModal(); S.view = 'occasions'; render();
       toast(occPreview(v));
@@ -969,6 +1102,7 @@ function editOcc(id){
     onSave(v){
       v.day = Math.max(1, Math.min(31, +v.day || 1));
       v.month = Math.max(1, Math.min(12, +v.month || 1));
+      v.remind = Math.max(0, Math.min(60, Math.round(+v.remind)));
       Object.assign(o, v); stamp(o); save(); render();
     }});
 }
@@ -1063,6 +1197,7 @@ function editStaff(id){
     }});
 }
 function staffBox(){
+  const link = Sync.mode() === 'supabase';   /* link mang theo khoá Supabase, đi đường khác thì link rỗng */
   $('#modals').innerHTML = `<div class="ov" data-ovclose><div class="sheet">
     <h2>Nhân sự</h2>
     ${staff().length ? staff().map(s => `<div class="item">
@@ -1072,19 +1207,19 @@ function staffBox(){
         <div class="s">${esc(s.role||'chưa ghi vai trò')}${
           (s.areaIds||[]).length ? ' · ' + s.areaIds.map(i => (areaOf(i)||{}).name).filter(Boolean).join(', ') : ''}</div></div>
       <button class="iconbtn" data-act="editStaff" data-id="${s.id}" title="Sửa">✎</button>
-      <button class="iconbtn" data-act="staffLink" data-id="${s.id}" title="Tạo link cho nhân viên">🔗</button></div>`).join('')
+      ${link ? `<button class="iconbtn" data-act="staffLink" data-id="${s.id}" title="Tạo link cho nhân viên">🔗</button>` : ''}</div>`).join('')
       : '<div class="empty">Chưa có nhân sự nào.</div>'}
     <div class="btns" style="margin-top:8px">
       <button class="btn pri grow" data-act="addStaff">+ Thêm người</button>
       <button class="btn" data-close>Đóng</button></div>
     <div class="dim" style="margin-top:12px;line-height:1.6">
-      Chạm vào tên để mở hồ sơ đầy đủ. Nút 🔗 tạo link để nhân viên mở trên máy họ và tự cập nhật tiến độ.
-      Cần bật đồng bộ Supabase trước.
+      Chạm vào tên để mở hồ sơ đầy đủ.${link
+        ? ' Nút 🔗 tạo link để nhân viên mở trên máy họ và tự cập nhật tiến độ.' : ''}
     </div></div></div>`;
 }
 function staffLink(id){
   const s = staff().find(x => x.id === id);
-  if (!Sync.on()){ toast('Bật đồng bộ Supabase trước đã'); S.view='settings'; render(); return; }
+  if (Sync.mode() !== 'supabase'){ toast('Link cho nhân viên chỉ chạy khi đồng bộ qua Supabase'); return; }
   const payload = {u:db.settings.supabaseUrl, k:db.settings.supabaseKey, w:db.settings.workspace, n:s.name};
   const code = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
   const link = location.href.split('#')[0] + '#s=' + code;
@@ -1369,7 +1504,7 @@ function addJourney(kind){
 
 /* Dán từ chỗ khác vào thì hay dính sẵn dấu đầu dòng — cắt đi cho gọn. */
 const splitLines = v => String(v || '').split('\n')
-  .map(x => x.replace(/^[\s•\-*.]+/, '').trim()).filter(Boolean);
+  .map(x => { const it = parseItem(x); return (it ? it.text : x.replace(/^[\s•\-*.]+/, '')).trim(); }).filter(Boolean);
 
 /* Chia nhỏ: việc to quá nên mãi không bắt đầu được. Cắt thành mấy mẩu làm
    được trong một lần ngồi, mỗi mẩu thừa hưởng mảng việc và hạn của việc cũ. */
@@ -1607,7 +1742,9 @@ function weightGoalDel(){
 document.addEventListener('submit', e => {
   if (e.target.id !== 'wform') return;
   e.preventDefault();
-  weightSave(parseKg($('#w_kg').value), $('#w_date').value || today(), false, ($('#w_note') || {}).value || '');
+  const d = $('#w_date');   /* chưa ai đụng vào ô ngày thì nghĩa là hôm nay, dù màn vẽ từ hôm qua */
+  weightSave(parseKg($('#w_kg').value), d.value && d.value !== d.defaultValue ? d.value : today(), false,
+             ($('#w_note') || {}).value || '');
 });
 /* Chạm hay rê lên biểu đồ: hiện đúng ngày đó cân bao nhiêu. Ngày không cân
    thì bám sang lần cân gần nhất — rơi vào chỗ trống mà báo "không cân" thì
@@ -1753,20 +1890,23 @@ function delInsight(id){
   });
 }
 /* ---------------- sổ cam kết ---------------- */
+/* Mở ra chỉ ba thứ phải có: hứa gì, ai hứa, từ ngày nào. Phần còn lại nằm sau
+   "Thêm chi tiết" — ghi một lời hứa mà phải đi qua tám ô thì lần sau ngại ghi. */
 const pledgeFields = () => [
   /* hiện IN HOA như Sổ bài học — chữ lưu vẫn y như gõ */
   {k:'text', label:'Cam kết', type:'textarea', voice:true, upper:true,
    ph:'vd: không chat trên nhóm khi đang vận hành gym',
    hint:'viết thành một câu rõ ràng, đọc là biết thế nào là tái phạm'},
-  {k:'who',  label:'Ai cam kết', type:'select', half:true, opts:Object.entries(PLEDGE_WHO)},
-  {k:'date', label:'Ngày cam kết', type:'date', half:true},
-  {k:'strict', label:'Khi tái phạm', type:'select',
-   opts:[['yes', '🔒 Không ngoại lệ — lý do gì cũng là sai'], ['', 'Có xét hoàn cảnh']]},
-  {k:'consequence', label:'Nếu tái phạm thì', req:false,
+  {k:'who',  label:'Ai cam kết', type:'seg', opts:Object.entries(PLEDGE_WHO)},
+  {k:'date', label:'Tính từ ngày', type:'date', quick:true},
+  {k:'strict', label:'Khi tái phạm', type:'seg', more:true,
+   opts:[['yes', '🔒 Không ngoại lệ'], ['', 'Có xét hoàn cảnh']],
+   hint:'không ngoại lệ = lý do gì cũng là sai'},
+  {k:'consequence', label:'Nếu tái phạm thì', req:false, more:true,
    ph:'điều hai người đã thống nhất, nếu có'},
-  {k:'before', label:'Trước đó đã dính mấy lần', type:'number', half:true, ph:'0'},
-  {k:'areaId', label:'Mảng việc', type:'select', half:true, opts:areaOpts()},
-  {k:'story', label:'Chuyện gì dẫn tới cam kết này', type:'textarea', voice:true, req:false,
+  {k:'before', label:'Trước đó đã dính mấy lần', type:'number', half:true, ph:'0', more:true},
+  {k:'areaId', label:'Mảng việc', type:'select', half:true, opts:areaOpts(), more:true},
+  {k:'story', label:'Chuyện gì dẫn tới cam kết này', type:'textarea', voice:true, req:false, more:true,
    ph:'đã xảy ra mấy lần, vì sao hai người thống nhất như vậy'}
 ];
 function pledgeNorm(v){
@@ -1775,55 +1915,89 @@ function pledgeNorm(v){
   if (!v.date) v.date = today();
   return v;
 }
-const pledgeVals = o => Object.assign({}, o, {strict:o.strict ? 'yes' : ''});
+const pledgeVals = o => Object.assign({}, o, {strict:o.strict ? 'yes' : '', before:o.before || ''});
 function addPledge(){
   openForm({title:'Ghi một cam kết', fields:pledgeFields(),
     values:{who:'vo', date:today(), strict:'yes', before:'', areaId:S.area === 'all' ? '' : S.area},
     onSave(v){
-      const o = Object.assign({id:uid(), story:'', consequence:'', areaId:'', slips:[], createdAt:today()}, pledgeNorm(v));
+      const o = Object.assign({id:uid(), story:'', consequence:'', areaId:'', slips:[], off:false, offAt:'',
+                               createdAt:today()}, pledgeNorm(v));
       db.pledges.push(stamp(o)); save();
       S.view = 'pledges'; render();
-      toast('Đã ghi cam kết — bắt đầu đếm ngày giữ lời');
+      const st = pledgeStats(o);
+      toast(st.wait ? 'Đã ghi — bắt đầu đếm từ ' + fmtDate(o.date)
+          : st.now ? 'Đã ghi — tới hôm nay là ' + st.now + ' ngày giữ lời'
+                   : 'Đã ghi cam kết — bắt đầu đếm ngày giữ lời');
     }});
 }
 function editPledge(id){
   const o = db.pledges.find(x => x.id === id); if (!o) return;
   openForm({title:'Sửa cam kết', fields:pledgeFields(), values:pledgeVals(o),
-    extra:`<button type="button" class="btn full dngr" style="margin-bottom:10px"
+    moreOpen:!!(o.consequence || o.before || o.areaId || o.story || !o.strict),
+    extra:`<button type="button" class="btn full" style="margin-bottom:10px" data-act="pledgeOff" data-id="${id}">${
+        o.off ? '↩ Lấy lại, đếm tiếp' : '🗄 Cất đi — không theo dõi nữa'}</button>
+      <button type="button" class="btn full dngr" style="margin-bottom:10px"
         data-act="delPledge" data-id="${id}">Xoá cam kết này</button>`,
     onSave(v){ Object.assign(o, pledgeNorm(v)); stamp(o); save(); render(); }});
 }
+/* Cất đi / lấy lại. Bấm ngay từ form thì chữ đang sửa dở trong form phải được
+   giữ — bấm "Cất đi" mà mất câu vừa sửa là vô lý, nên bắt lưu trước đã. */
+function pledgeOff(id){
+  const o = db.pledges.find(x => x.id === id); if (!o) return;
+  if (formDirty()){ toast('Đang sửa dở — bấm Lưu trước rồi hãy cất'); return; }
+  o.off = !o.off; o.offAt = o.off ? today() : '';
+  stamp(o); save(); closeModal(); render();
+  toast(o.off ? 'Đã cất xuống cuối sổ — lúc nào cũng lấy lại được' : 'Đã lấy lại — đang đếm tiếp');
+}
 function delPledge(id){
   const o = db.pledges.find(x => x.id === id); if (!o) return;
-  confirmBox('Xoá hẳn cam kết này cùng mọi lần tái phạm đã ghi?', () => {
+  confirmBox('Xoá hẳn cam kết này cùng mọi lần tái phạm đã ghi? Nếu chỉ không theo dõi nữa thì nên cất đi.', () => {
     o.deleted = true; stamp(o); save(); closeModal(); render(); toast('Đã xoá');
   });
 }
 /* Ghi (hoặc sửa) một lần tái phạm. Cam kết "không ngoại lệ" thì form không
-   có ô lý do — chỉ hỏi chuyện gì đã xảy ra, đúng như đã thống nhất. */
+   có ô lý do — chỉ hỏi chuyện gì đã xảy ra, đúng như đã thống nhất.
+   Con trỏ nằm sẵn ở ô chuyện gì đã xảy ra; ngày mặc định hôm nay. */
 function pledgeSlip(id, slipId){
   const o = db.pledges.find(x => x.id === id); if (!o) return;
-  const old = slipId ? (o.slips || []).find(x => x.id === slipId) : null;
+  const find = () => (o.slips || []).find(x => x.id === slipId);
+  const old = slipId ? find() : null;
   if (slipId && !old) return;
+  const was = old ? Object.assign({}, old) : null, both = o.who === 'ca2';
   openForm({title:old ? 'Sửa lần tái phạm' : 'Ghi một lần tái phạm',
-    top:`<div class="plrule" style="margin:0 0 12px">${o.strict ? '🔒 ' : ''}<span style="text-transform:uppercase">${nl(o.text)}</span>${
-      o.strict ? '<br><span style="font-weight:500">Đã thống nhất: dù lý do gì cũng là sai.</span>' : ''}</div>`,
+    top:`<div class="plrule"><b>${o.strict ? '🔒 ' : ''}<span style="text-transform:uppercase">${nl(o.text)}</span></b>${
+      o.strict ? '<div>Đã thống nhất: dù lý do gì cũng là sai.</div>' : ''}${
+      o.consequence ? `<div>Nếu tái phạm: ${nl(o.consequence)}</div>` : ''}</div>`,
     fields:[
-      {k:'date', label:'Ngày tái phạm', type:'date'},
       {k:'note', label:'Chuyện gì đã xảy ra', type:'textarea', voice:true, req:false,
        ph:'vd: nhắn chuyện riêng lên nhóm lúc 9h tối',
        hint:o.strict ? 'chỉ ghi việc đã xảy ra — không cần ghi lý do' : 'ghi việc đã xảy ra và hoàn cảnh lúc đó'}
-    ],
-    values:old ? {date:old.date, note:old.note} : {date:today(), note:''},
+    ].concat(both ? [{k:'by', label:'Ai tái phạm', type:'seg', opts:Object.entries(PLEDGE_BY)}] : [],
+             [{k:'date', label:'Ngày tái phạm', type:'date', quick:true}]),
+    values:old ? {date:old.date, note:old.note, by:old.by || ''} : {date:today(), note:'', by:''},
     extra:old ? `<button type="button" class="btn full dngr" style="margin-bottom:10px"
         data-act="delSlip" data-id="${id}" data-k="${esc(old.id)}">Xoá lần tái phạm này</button>` : '',
+    validate(v){
+      const d = v.date || today();
+      if (both && !v.by) return 'Chọn ai là người tái phạm';
+      if (was && d === was.date) return '';
+      if (d > today()) return 'Ngày tái phạm chưa tới';
+      if (d < o.date) return 'Ngày này trước ngày cam kết (' + fmtDate(o.date) + ') — ghi ở “Trước đó đã dính mấy lần”';
+      return '';
+    },
     onSave(v){
-      const date = v.date || today(), note = String(v.note || '').trim();
+      const x = {date:v.date || today(), note:String(v.note || '').trim()};
+      if (both) x.by = v.by;
       if (!Array.isArray(o.slips)) o.slips = [];
-      if (old) Object.assign(old, {date, note});
-      else o.slips.push({id:uid(), date, note});
+      /* Tìm lại đúng lúc lưu chứ không dùng cái đã cầm từ lúc mở form: giữa
+         chừng máy khác có thể vừa đổi danh sách này. Mất rồi thì thêm lại. */
+      const cur = slipId ? find() : null;
+      if (cur) Object.assign(cur, x); else o.slips.push(Object.assign({id:slipId || uid()}, was, x));
       stamp(o); save(); render();
-      if (!old) toast('Đã ghi lần tái phạm thứ ' + o.slips.length + ' — đếm lại từ 0');
+      if (!old){
+        const st = pledgeStats(o);
+        toast('Đã ghi lần tái phạm thứ ' + st.slips + ' — đếm lại từ ' + (st.last === today() ? '0' : fmtDate(st.last)));
+      }
     }});
 }
 function delSlip(id, slipId){
@@ -1994,9 +2168,19 @@ function tgLoad(){
     return d;
   }).catch(() => null);
 }
+/* giờ đang tắt (-1) thì hiện ô trống, đúng với lời dặn "để trống thì không gửi" */
+const tgHour = (h, def) => h == null ? def : +h < 0 ? '' : +h;
 function tgBox(){
+  /* Chưa đọc được cấu hình đang có mà mở form ra thì toàn ô trống — bấm Lưu
+     là ghi đè ID group và mọi nhánh bằng chữ trống. Hỏi máy chủ xong đã. */
+  if (!TG && Server.available()){
+    tgLoad().then(d => { if (d) tgBox(); else toast('Chưa đọc được cấu hình từ máy chủ — thử lại sau'); });
+    return;
+  }
   const t = TG || {};
   openForm({title:'Thông báo Telegram', submit:'Lưu cấu hình',
+    validate:v => ['digestHour','workHour','enddayHour','weeklyHour'].some(k => v[k] > 23 || v[k] !== Math.round(v[k]))
+      ? 'Giờ gửi phải là số tròn từ 0 đến 23, hoặc để trống' : '',
     top:`<div class="dim" style="margin:-8px 0 12px;line-height:1.65">
       1. Nhắn <b>@BotFather</b> → <b>/newbot</b> → chép mã bot.<br>
       2. Thêm bot vào group của bạn, cho quyền gửi tin.<br>
@@ -2008,10 +2192,10 @@ function tgBox(){
        ph:'123456:AAE…', req:false},
       {k:'chatId', label:'ID group', half:true, ph:'-1001234567890', req:false},
       {k:'topic', label:'Nhánh mặc định', half:true, ph:'để trống = nhánh chính'},
-      {k:'digestHour', label:'Giờ gửi bản tóm tắt hằng ngày', type:'number', half:true,
-       ph:'0-23', hint:'để trống hoặc -1 thì không gửi'},
-      {k:'workHour', label:'Giờ gửi bảng công việc', type:'number', half:true,
-       ph:'0-23', hint:'việc đến hạn, việc trễ, việc đã giao'},
+      {k:'digestHour', label:'Giờ gửi bản tóm tắt hằng ngày', type:'number', half:true, blank:-1,
+       ph:'0-23', hint:'để trống thì không gửi'},
+      {k:'workHour', label:'Giờ gửi bảng công việc', type:'number', half:true, blank:-1,
+       ph:'0-23', hint:'việc đến hạn, việc trễ, việc đã giao; để trống thì không gửi'},
       {k:'taskTopic', label:'Nhánh: việc cần làm', half:true,
        ph:'để trống = nhánh mặc định'},
       {k:'cardTopic', label:'Nhánh: giao việc', half:true,
@@ -2020,9 +2204,9 @@ function tgBox(){
        ph:'để trống = nhánh mặc định', hint:'gym, uống thuốc, chốt sổ…'},
       {k:'reportTopic', label:'Nhánh: báo cáo', half:true,
        ph:'để trống = nhánh mặc định', hint:'tóm tắt ngày, bảng công việc, tóm tắt tuần'},
-      {k:'enddayHour', label:'Giờ nhắc sắp hết ngày', type:'number', half:true,
-       ph:'0-23', hint:'điểm lại việc chưa tick; xong hết thì không gửi. -1 = tắt'},
-      {k:'weeklyHour', label:'Giờ gửi tóm tắt tuần (Chủ nhật)', type:'number', half:true,
+      {k:'enddayHour', label:'Giờ nhắc sắp hết ngày', type:'number', half:true, blank:-1,
+       ph:'0-23', hint:'điểm lại việc chưa tick; để trống thì không gửi'},
+      {k:'weeklyHour', label:'Giờ gửi tóm tắt tuần (Chủ nhật)', type:'number', half:true, blank:-1,
        ph:'0-23', hint:'để trống thì không gửi'},
       {k:'staffWeekly', label:'Tổng kết tuần theo nhân sự', type:'select', half:true,
        opts:[['yes','Bật — mỗi người một tin'], ['','Tắt']],
@@ -2033,15 +2217,15 @@ function tgBox(){
        opts:[['yes','Đang bật'], ['','Tạm tắt']]}
     ],
     values:{token:'', chatId:t.chatId || '', topic:t.topic || '',
-            digestHour: t.digestHour == null ? 7 : t.digestHour,
-            workHour: t.workHour == null ? -1 : t.workHour,
+            digestHour: tgHour(t.digestHour, 7),
+            workHour: tgHour(t.workHour, ''),
             /* lùi về nhánh công việc cũ để lần đầu mở ra không thấy ô trống trơn */
             taskTopic: t.taskTopic || t.workTopic || '',
             cardTopic: t.cardTopic || t.workTopic || '',
             remTopic: t.remTopic || '',
             reportTopic: t.reportTopic || t.workTopic || '',
-            enddayHour: t.enddayHour == null ? 22 : t.enddayHour,
-            weeklyHour: t.weeklyHour == null ? -1 : t.weeklyHour,
+            enddayHour: tgHour(t.enddayHour, 22),
+            weeklyHour: tgHour(t.weeklyHour, ''),
             staffWeekly: t.staffWeekly ? 'yes' : '',
             escalate: t.escalate ? 'yes' : '',
             enabled: t.enabled ? 'yes' : ''},
@@ -2052,15 +2236,13 @@ function tgBox(){
       <div class="dim" id="tgout" style="margin-bottom:10px;line-height:1.6"></div>`,
     onSave(v){
       const body = {chatId:String(v.chatId || '').trim(), topic:String(v.topic || '').trim(),
-                    digestHour: v.digestHour === '' ? -1 : +v.digestHour,
-                    workHour:   v.workHour   === '' ? -1 : +v.workHour,
+                    digestHour: v.digestHour, workHour: v.workHour,
                     taskTopic:  String(v.taskTopic || '').trim(),
                     cardTopic:  String(v.cardTopic || '').trim(),
                     remTopic:   String(v.remTopic || '').trim(),
                     reportTopic:String(v.reportTopic || '').trim(),
                     ideaHour:   -1,       /* hẹn xem lại ý tưởng đã bỏ */
-                    enddayHour: v.enddayHour === '' ? -1 : +v.enddayHour,
-                    weeklyHour: v.weeklyHour === '' ? -1 : +v.weeklyHour,
+                    enddayHour: v.enddayHour, weeklyHour: v.weeklyHour,
                     staffWeekly: v.staffWeekly === 'yes',
                     escalate:   v.escalate === 'yes',
                     enabled: v.enabled === 'yes'};
@@ -2164,7 +2346,8 @@ function exportJSON(){
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'life-hub-' + today() + '.json';
-  a.click(); URL.revokeObjectURL(a.href); toast('Đã xuất file');
+  a.click(); toast('Đã xuất file');
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);   /* thu hồi ngay thì Safari chưa kịp tải */
 }
 function importJSON(){
   const inp = document.createElement('input');
@@ -2173,12 +2356,23 @@ function importJSON(){
     const f = inp.files[0]; if (!f) return;
     const r = new FileReader();
     r.onload = () => {
+      let next, n = 0;
       try {
         const d = JSON.parse(r.result);
-        if (!d || typeof d !== 'object') throw 0;
-        db = merge(blank(), d.people ? d : migrateV1(d));
-        ensure(); save(); render(); toast('Đã nhập dữ liệu');
-      } catch(e){ toast('File không hợp lệ'); }
+        if (isNkgd(d)){
+          toast('Đây là file sao lưu của Nhật ký giao dịch, không phải của Life Hub', 5000); return;
+        }
+        if (!d || typeof d !== 'object' || Array.isArray(d)
+            || !COLLECTIONS.some(k => Array.isArray(d[k]))) throw 0;
+        next = merge(blank(), d.people ? d : migrateV1(d));
+        n = COLLECTIONS.reduce((m, k) => m + alive(next[k] || []).length, 0);
+      } catch(e){ toast('File không phải bản sao lưu của Life Hub'); return; }
+      const cur = COLLECTIONS.reduce((m, k) => m + alive(db[k]).length, 0);
+      /* Nhập là thay hẳn chứ không gộp. Chọn nhầm file mà không hỏi thì mất
+         sạch dữ liệu trên máy trong một cú chạm. */
+      confirmBox(`Thay ${cur} mục đang có bằng ${n} mục trong file “${f.name}”?`, () => {
+        db = next; ensure(); save(); render(); toast('Đã nhập ' + n + ' mục');
+      }, 'Thay dữ liệu');
     };
     r.readAsText(f);
   };
@@ -2507,11 +2701,14 @@ function tlClock(){
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;   /* tab ẩn thì khỏi làm gì */
     tlNowTick();
+    if (dayRoll()) return;
+    if (softWait) renderSoft();
     if (++tlTock % 10 === 0 && tlIdle()) render();
   }, 30000);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') tlNowTick();
+    if (document.visibilityState === 'visible'){ tlNowTick(); dayRoll(); }
   });
+  window.addEventListener('focus', dayRoll);
 }
 
 document.addEventListener('pointerdown', e => {
@@ -2566,7 +2763,7 @@ document.addEventListener('change', e => {
 
 document.addEventListener('click', e => {
   if (e.target.hasAttribute('data-ovclose')){
-    if (ovDown === e.target) closeModal();   /* nhả tay ngoài khung sau khi kéo thì bỏ qua */
+    if (ovDown === e.target) askClose();   /* nhả tay ngoài khung sau khi kéo thì bỏ qua */
     return;
   }
   if (e.target.closest('[data-close]')){ closeModal(); return; }
@@ -2687,7 +2884,7 @@ document.addEventListener('click', e => {
     }
     case 'payAllExtra': {
       const who = el.dataset.who;
-      const list = extraCards().filter(c => (c.assignee || '— chưa giao —') === who && !c.extraPaidDate && c.extraPay);
+      const list = extraCards().filter(c => (cardWho(c) || '— chưa giao —') === who && !c.extraPaidDate && c.extraPay);
       if (!list.length){ toast('Không còn khoản nào chưa trả'); break; }
       const total = list.reduce((a2,c) => a2 + c.extraPay, 0);
       confirmBox(`Đánh dấu đã trả ${money(total)} cho ${who}? (${list.length} việc)`, () => {
@@ -2750,7 +2947,11 @@ document.addEventListener('click', e => {
       else if (k === 'card'){ S.view = 'board'; render(); openCard(id); break; }
       else if (k === 'journey'){ S.view = 'journey'; S.journeytab = 'all'; render(); viewJourney(id); break; }
       else if (k === 'insight'){ openInsight(id); break; }
-      else if (k === 'pledge'){ S.view = 'pledges'; render(); editPledge(id); break; }
+      else if (k === 'pledge'){
+        const o = db.pledges.find(x => x.id === id);
+        S.view = 'pledges'; if (o && o.off) S.showOffPledge = true;
+        render(); editPledge(id); break;
+      }
       else if (k === 'occasion'){ S.view = 'occasions'; }
       render(); break;
     }
@@ -2851,6 +3052,10 @@ document.addEventListener('click', e => {
     case 'addPledge':   addPledge(); break;
     case 'editPledge':  editPledge(id); break;
     case 'delPledge':   delPledge(id); break;
+    case 'pledgeOff':   pledgeOff(id); break;
+    case 'showOffPledge': S.showOffPledge = !S.showOffPledge; render(); break;
+    case 'pledgeWhy':   S.openPledge[id] = !S.openPledge[id]; render(); break;
+    case 'allSlips':    S.allSlips[id] = !S.allSlips[id]; render(); break;
     case 'pledgeSlip':  pledgeSlip(id); break;
     case 'editSlip':    pledgeSlip(id, el.dataset.k); break;
     case 'delSlip':     delSlip(id, el.dataset.k); break;
@@ -2877,9 +3082,11 @@ document.addEventListener('click', e => {
     case 'dropAllFeeds': dropAllFeeds(); break;
     case 'feedSpec':  feedSpecBox(); break;
     case 'dropFeed':  dropFeedAsk(id); break;
-    case 'saveHour':
-      db.settings.notifyHour = Math.max(0, Math.min(23, +$('#set_hour').value || 8));
-      save(); Notify.start(); toast('Đã lưu giờ nhắc'); break;
+    case 'saveHour': {
+      const h = $('#set_hour').value.trim();
+      db.settings.notifyHour = h === '' ? 8 : Math.max(0, Math.min(23, Math.round(+h)));
+      save(); Notify.start(); render(); toast('Đã lưu giờ nhắc · ' + db.settings.notifyHour + ' giờ'); break;
+    }
 
     /* bản mới của app */
     case 'doRefresh': doRefresh(); break;
@@ -3358,11 +3565,11 @@ document.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 's' || e.key === 'Enter') && $('#theform')){
     e.preventDefault(); $('#theform').requestSubmit(); return;
   }
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k'){ e.preventDefault(); searchBox(); }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k'){ e.preventDefault(); if (!keepForm()) searchBox(); }
   /* Ctrl/Cmd + J mở thẳng ô "Việc cần làm". Ghi nhanh vẫn còn nút ✎ trên
      thanh đầu — nó là chỗ trút ý nghĩ, còn phím tắt thì nên dành cho thứ
      mình gõ nhiều lần trong ngày. */
-  else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j'){ e.preventDefault(); addTask(); }
+  else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j'){ e.preventDefault(); if (!keepForm()) addTask(); }
   /* Cmd/Ctrl + E = bấm nút + tròn của màn đang mở: Ý tưởng thì thêm ý tưởng,
      Công việc thì thêm việc… Màn nào không có nút + thì mở Thêm nhanh.
      Đang mở biểu mẫu thì thôi — bấm nhầm là mất chữ đang gõ dở. */
@@ -3372,7 +3579,8 @@ document.addEventListener('keydown', e => {
     const fab = $('#fab');
     if (fab && fab.style.display !== 'none') fab.click(); else quickAdd();
   }
-  else if (e.key === 'Escape') closeModal();
+  /* đang ghép chữ tiếng Việt thì Esc là của bộ gõ, không phải của mình */
+  else if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229 && $('#modals').innerHTML) askClose();
 });
 
 function logoutBox(){

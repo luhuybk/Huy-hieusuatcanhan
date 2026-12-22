@@ -40,7 +40,7 @@ const Notify = (() => {
   function digest(){
     const lines = [];
     const due   = dueTasks();
-    const late  = due.filter(t => dayDiff(t.due) < 0);
+    const late  = due.filter(t => dayDiff(taskDay(t)) < 0);
     const bdToday = allBirthdays(0);
     const bdSoon  = allBirthdays(3).filter(x => x.d > 0);
     const lc    = lateCards();

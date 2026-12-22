@@ -118,15 +118,22 @@ function lunarLabelOf(iso){
   const [d, m, y, leap] = solar2lunar(p[2], p[1], p[0]);
   return `${d}/${m}${leap ? ' nhuận' : ''} âm`;
 }
+/* Ngày âm của năm âm y → "YYYY-MM-DD" dương, '' nếu không có.
+   Có tháng âm chỉ 29 ngày: "30 tháng Chạp" của năm đó là ngày 29. Tính thẳng
+   thì tràn sang mùng 1 tháng sau — giao thừa thành mùng 1 Tết. */
+function lunarIso(lday, lmonth, y){
+  let r = lunar2solar(Math.min(30, +lday), +lmonth, y, 0);
+  if (!r[0]) return '';
+  if (+lday >= 30 && solar2lunar(r[0], r[1], r[2])[0] !== 30) r = lunar2solar(29, +lmonth, y, 0);
+  return `${r[2]}-${pad2(r[1])}-${pad2(r[0])}`;
+}
 /* lần xuất hiện dương lịch kế tiếp của một ngày âm (ngày/tháng âm) */
 function nextLunarDate(lday, lmonth){
   const t = today().split('-').map(Number);
   const ly = solar2lunar(t[2], t[1], t[0])[2];
   for (let y = ly; y <= ly + 2; y++){
-    const [dd, mm, yy] = lunar2solar(lday, lmonth, y, 0);
-    if (!dd) continue;
-    const iso = `${yy}-${pad2(mm)}-${pad2(dd)}`;
-    if (dayDiff(iso) >= 0) return iso;
+    const iso = lunarIso(lday, lmonth, y);
+    if (iso && dayDiff(iso) >= 0) return iso;
   }
   return null;
 }
@@ -134,7 +141,7 @@ function nextLunarDate(lday, lmonth){
 function nextSolarDate(day, month){
   const y = new Date().getFullYear();
   for (let i = 0; i < 3; i++){
-    const iso = `${y + i}-${pad2(month)}-${pad2(day)}`;
+    const iso = isoClamp(y + i, +month, +day);
     if (dayDiff(iso) >= 0) return iso;
   }
   return null;

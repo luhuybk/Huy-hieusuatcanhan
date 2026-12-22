@@ -303,7 +303,10 @@ function nthWeekday(y, mo, wd, ord){
   d.setDate(1 + ((wd - d.getDay() + 7) % 7) + (Number(ord) - 1) * 7);
   return d.getMonth() === mo ? ymd_(d) : '';
 }
-function stepRepeat(iso, code){
+/* ngày d tháng m năm y; tháng không có ngày đó thì lấy ngày cuối tháng */
+const isoClamp = (y, m, d) => `${y}-${pad(m)}-${pad(Math.min(d, new Date(y, m, 0).getDate()))}`;
+const domOf = t => /^[my]\d/.test(String((t && t.repeat) || '')) ? (+t.dom || +String(t.due || '').slice(8,10) || 0) : 0;
+function stepRepeat(iso, code, dom){
   /* hàng tháng theo THỨ — không cộng ngày được, phải dò lại trong tháng sau */
   const ord = monthlyOrd(code);
   if (ord){
@@ -320,14 +323,22 @@ function stepRepeat(iso, code){
     const day = d.getDate();
     d.setMonth(d.getMonth() + (unit === 'm' ? n : 12 * n));
     if (d.getDate() < day) d.setDate(0);      // 31/1 + 1 tháng → 28/2
+    if (dom) return isoClamp(d.getFullYear(), d.getMonth() + 1, dom);
   }
   return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
 }
-function nextRepeat(iso, code){
+function nextRepeat(iso, code, dom){
   if (!isRepeat(code)) return '';
   const t = today_();
   let base = iso || t, guard = 0;
-  do { base = stepRepeat(base, code); } while (base < t && ++guard < 400);
+  do { base = stepRepeat(base, code, dom); } while (base < t && ++guard < 400);
+  return base;
+}
+/* hạn kế tiếp sau khi làm xong: phải nằm sau hôm nay */
+function nextAfterDone(iso, code, dom){
+  const t = today_();
+  let base = nextRepeat(iso, code, dom), guard = 0;
+  while (base && base <= t && ++guard < 4000) base = stepRepeat(base, code, dom);
   return base;
 }
 
@@ -373,7 +384,8 @@ function buildDigest(){
   for (const [kind, tag] of [['people',''], ['staff',' (nhân viên)']]){
     for (const p of itemsOf(kind)){
       const b = String(p.birthday || ''); if (b.length < 10) continue;
-      const pmd = b.slice(5,10);
+      const leap = new Date(now.getFullYear(), 2, 0).getDate() === 29;
+      const pmd = b.slice(5,10) === '02-29' && !leap ? '02-28' : b.slice(5,10);
       if (pmd === md){ bdToday.push((p.name||'') + tag); continue; }
       for (let i = 1; i <= 7; i++){
         const d = new Date(now.getFullYear(), now.getMonth(), now.getDate()+i);
@@ -641,12 +653,13 @@ function tgWhy(atMs){
       const at = String(taskAtJs(t) || '').trim();
       const sn = String(t.snoozeUntil || '').trim();
       if (!at && !sn) continue;
-      const due = String(t.due || '').slice(0,10);
+      const due = taskDayJs(t);
       const row = {kind:label, title:t.title || '', at, due, snooze:sn, ok:false};
       const m = /^(\d{1,2}):(\d{2})$/.exec(at);
       const useSnooze = sn && (sn.slice(0,10) >= today || !at);
 
       if (kind === 'tasks' ? t.done : t.col === 'done') row.why = 'Đã đánh dấu xong — không nhắc nữa';
+      else if (!useSnooze && taskSkippedJs(t)) row.why = 'Kỳ này đã bỏ riêng — đợi kỳ sau';
       else if (useSnooze){
         const when = snoozeAt(t);
         const key = `snz:${kind}:${t.id}:${sn}`;
@@ -1025,6 +1038,7 @@ function webhook(req, res, body){
                   : (isRepeat(item.repeat) ? taskDoneTodayJs(item, today_()) : !!item.done);
         if (already){ ok = true; }
         else if (act === 'done'){
+          const n = new Date(), nowHm = `${today_()} ${pad(n.getHours())}:${pad(n.getMinutes())}`;
           /* việc lặp lại: xong kỳ này thì hạn nhảy kỳ sau, KHÔNG done vĩnh viễn */
           if (kind === 'tasks' && isRepeat(item.repeat)){
             const due = String(item.due || '').slice(0,10);
@@ -1032,11 +1046,17 @@ function webhook(req, res, body){
             item.streak = (onTime ? +(item.streak || 0) : 0) + 1;
             item.bestStreak = Math.max(+(item.bestStreak || 0), item.streak);
             item.doneLog = (item.doneLog || []).map(String).concat(today_()).slice(-80);
-            item.doneAt = today_();
-            item.due = rolled = nextRepeat(due, item.repeat);
+            item.doneAt = today_(); item.doneTime = nowHm;
+            item.prevDue = due || today_();
+            item.prevPushes = +(item.pushes || 0); item.pushes = 0;
+            item.dom = domOf(item);
+            item.due = rolled = nextAfterDone(due, item.repeat, item.dom);
           }
-          else if (kind === 'tasks'){ item.done = true; item.doneAt = today_(); }
-          else { item.col = 'done'; item.doneAt = today_(); }
+          else if (kind === 'tasks'){
+            item.done = true; item.doneAt = today_(); item.doneTime = nowHm;
+            item.doneLog = (item.doneLog || []).map(String).concat(today_());
+          }
+          else { item.col = 'done'; item.progress = 100; item.doneAt = today_(); item.okAt = today_(); }
           item.snoozeUntil = '';
         } else {
           const d = new Date(Date.now() + mins * 60000);

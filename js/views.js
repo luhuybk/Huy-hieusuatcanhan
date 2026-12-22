@@ -384,15 +384,19 @@ function personCard(p){
   </div>`;
 }
 function vPeople(){
-  let list = people();
+  return `<input class="search" id="q" placeholder="Tìm tên, ghi chú, nhãn…" value="${esc(S.q)}">
+    <div id="plist">${peopleRows()}</div>`;
+}
+/* Tách khỏi ô tìm: gõ tới đâu chỉ thay phần này. Dựng lại cả ô đang gõ thì bộ
+   gõ tiếng Việt đứt giữa chừng — "đ" thành "dd", tìm "Đạt" không ra ai. */
+function peopleRows(){
+  let list = people(), h = '';
   if (S.q){ const q = norm(S.q);
     list = list.filter(p => norm(p.name+' '+(p.note||'')+' '+(p.tags||'')+' '+((areaOf(p.areaId)||{}).name||'')).includes(q)); }
 
-  let h = `<input class="search" id="q" placeholder="Tìm tên, ghi chú, nhãn…" value="${esc(S.q)}">`;
-
   const totals = TIER_KEYS.map(k => list.filter(p => p.tier === k).length);
   if (!list.length)
-    return h + `<div class="empty"><b>Không tìm thấy ai</b>Bấm nút + để thêm người mới.</div>`;
+    return `<div class="empty"><b>Không tìm thấy ai</b>Bấm nút + để thêm người mới.</div>`;
 
   TIER_KEYS.forEach((k, idx) => {
     const grp = list.filter(p => p.tier === k)
@@ -877,8 +881,8 @@ function vOccasions(){
 /* ---------------- HỘP GHI NHANH ---------------- */
 function whenText(isoDT){
   if (!isoDT) return '';
-  const d = String(isoDT).slice(0,10);
-  const hm = String(isoDT).slice(11,16);
+  const d = localDay(isoDT);
+  const hm = /T.*Z$/.test(isoDT) ? hhmmOf(new Date(isoDT)) : String(isoDT).slice(11,16);
   const dd = dayDiff(d);
   const day = dd === 0 ? 'hôm nay' : dd === -1 ? 'hôm qua' : agoText(d);
   return hm ? `${day} · ${hm}` : day;
@@ -1333,11 +1337,11 @@ function staffDay(s){
   if (items.length){
     h += tlBar(items, clash, wd);
     h += gapBlock(items, clash, '', wd);
-    h += items.map(x => dailyRow(x, clash, wdDate(wd) === t0 ? nowMin : 0)).join('');
+    h += items.map(x => dailyRow(x, clash, dstr === t0 ? nowMin : 0, dstr === t0)).join('');
   }
   if (un.length){
     h += secHd('Chưa hẹn giờ — ' + un.length + ' việc');
-    h += `<div class="dim" style="margin:-4px 0 10px">Có hạn hôm nay nhưng chưa đặt giờ,
+    h += `<div class="dim" style="margin:-4px 0 10px">Có hạn ${dstr === t0 ? 'hôm nay' : 'ngày này'} nhưng chưa đặt giờ,
       nên chưa lên được trục. Mở thẻ điền giờ là nó vào đúng chỗ.</div>`;
     h += un.map(c => `<div class="item">
       <div class="cb ${c.col === 'done' ? 'on' : ''}" data-act="toggleCard" data-id="${c.id}">✓</div>
@@ -1402,7 +1406,7 @@ function vStaff(){
       <button class="btn sm" data-act="editStaff" data-id="${s.id}">Sửa hồ sơ</button>
       <button class="btn sm" data-act="asg" data-id="${esc(s.name)}">Xem trên bảng</button>
       <button class="btn sm" data-act="addCardFor" data-id="${esc(s.name)}">+ Giao việc</button>
-      <button class="btn sm" data-act="staffLink" data-id="${s.id}">🔗 Link</button>
+      ${Sync.mode() === 'supabase' ? `<button class="btn sm" data-act="staffLink" data-id="${s.id}">🔗 Link</button>` : ''}
     </div>
   </div>`;
 
@@ -1832,6 +1836,8 @@ function feedRow(x, cl, nowMin){
 }
 /* Hàng của một thẻ việc đã giao, trên lịch của người nhận. Nét đứt như việc
    lẻ — nó cũng là việc một lần, chỉ khác là của người khác. */
+/* thẻ nằm ở cột nào thì hạn là ngày đó, không phải lúc nào cũng "hôm nay" */
+const cardDue = c => dayDiff(c.due) === 0 ? 'hạn hôm nay' : 'hạn ' + fmtDate(c.due).slice(0, 5);
 function cardDayRow(x, cl, nowMin){
   const c = x.c, tre = x.late ? -dayDiff(c.due) : 0;
   return chkRow({
@@ -1840,20 +1846,23 @@ function cardDayRow(x, cl, nowMin){
     state:chkState(x, nowMin), slip:tlSlip(x, nowMin),
     marks:c.prio === 'high' && !x.done ? markHtml(['hot']) + ' ' : '',
     sub:`${x.est ? '' : '~'}${fmtDur(x.mins)} → ${esc(min2hhmm(x.start + x.mins))} · ${
-      tre ? `<span style="color:var(--bad)">trễ ${tre} ngày</span>` : 'hạn hôm nay'}${
+      tre ? `<span style="color:var(--bad)">trễ ${tre} ngày</span>` : cardDue(c)}${
       x.est ? '' : ' · chưa ước tính'}${
       c.col === 'done' && !c.okAt ? ` · <span style="color:var(--warn)">chờ chủ duyệt</span>` : ''}${
       cl ? ` · <span style="color:var(--bad)">⚠ trùng giờ</span>` : ''}`
   });
 }
-function dailyRow(x, clash, nowMin){
+/* live = false: đang xem ngày khác. "Xong" của việc lặp là chuyện của một ngày
+   cụ thể, bấm ở đây sẽ ghi vào HÔM NAY — nên ô tích chỉ để xem. */
+function dailyRow(x, clash, nowMin, live = true){
   const cl = clash.has(x.id);
   if (x.kind === 'feed') return feedRow(x, cl, nowMin);
   if (x.kind === 'card') return cardDayRow(x, cl, nowMin);
   if (x.kind === 'task') return taskDayRow(x, cl, nowMin);
   const r = x.r, chuoi = remStreak(r);
   return chkRow({
-    id:r.id, tick:'remDone', open:'editRem', done:x.done, time:min2hhmm(x.start),
+    id:r.id, tick:live ? 'remDone' : '', box:live ? '' : weekCb(false, x.done),
+    open:'editRem', done:x.done, time:min2hhmm(x.start),
     dot:areaDot(r.areaId), title:x.title, state:chkState(x, nowMin), slip:tlSlip(x, nowMin),
     sub:`${fmtDur(x.mins)} → ${esc(min2hhmm(x.start + x.mins))}${
       chuoi > 1 ? ` · <span class="streak">🔥 ${chuoi}</span>` : ''}${
@@ -1869,7 +1878,7 @@ function weekCb(live, done, act, id){
   return live
     ? `<button class="cb ${done ? 'on' : ''}" data-act="${act}" data-id="${id}"
         title="${done ? 'Bỏ đánh dấu' : 'Đánh dấu xong'}">✓</button>`
-    : `<span class="cb mute ${done ? 'on' : ''}" title="Chỉ tick được ở cột hôm nay">✓</span>`;
+    : `<span class="cb mute ${done ? 'on' : ''}" title="Chỉ tick được ở ngày hôm nay">✓</span>`;
 }
 
 /* Hàng trong tab Cả tuần: sửa thẳng giờ và số phút. Kéo khối cho nhanh, gõ
@@ -1946,7 +1955,7 @@ function unschedRow(t, slot, dstr, live){
   const ro = live === false;
   return chkRow({
     id:t.id, tick:ro ? '' : 'toggleTask', open:'editTask', done:xong, dash:true,
-    box:ro ? `<span class="cb mute ${xong ? 'on' : ''}" title="Chỉ tick được ở cột hôm nay">✓</span>` : '',
+    box:ro ? `<span class="cb mute ${xong ? 'on' : ''}" title="Chỉ tick được ở ngày hôm nay">✓</span>` : '',
     time:'--:--', dot:areaDot(t.areaId), title:t.title, hot:isHot(t) && !xong, marks:taskMarks(t),
     state:chkState({done:xong, doneTime:doneHhmm(t.doneTime, d0), mins:taskMins(t),
                     est, start:null}, 0),
@@ -2084,7 +2093,7 @@ function cardWeekRow(x, clash, past, live){
         data-tlm="c_${c.id}" title="Ước tính làm mất bao lâu"><i>phút → ${
         esc(min2hhmm(x.start + x.mins))}</i></span>
       <span class="grow dim ell" style="text-align:right">${
-        tre ? `<span style="color:var(--bad)">trễ ${tre} ngày</span>` : 'hạn hôm nay'}</span>
+        tre ? `<span style="color:var(--bad)">trễ ${tre} ngày</span>` : cardDue(c)}</span>
     </div>
   </div>`;
 }
@@ -2575,50 +2584,92 @@ function vInsights(){
 }
 
 /* ---------------- SỔ CAM KẾT ----------------
-   Mỗi cam kết một thẻ: chữ cam kết in hoa ở trên cùng, rồi tới con số đang
-   giữ được bao nhiêu ngày — mở ra là thấy lời đã hứa trước, thành tích sau.
-   Lần tái phạm chỉ ghi ngày và chuyện đã xảy ra, mới nhất lên đầu. */
+   Mỗi cam kết một thẻ, đọc từ trên xuống là: đã hứa gì, đang giữ được bao
+   nhiêu ngày, đã dính mấy lần. Con số ngày to nhất vì nó là thứ mở ra để xem.
+   Chuyện cũ (vì sao có cam kết này, mấy lần tái phạm xa xưa) thu gọn sẵn. */
+const PLEDGE_BY = {vo:'Vợ', minh:'Mình', ca2:'Cả hai'};
+const SLIP_SHOW = 3;
+function pledgeSlipRow(o, x, n){
+  return `<div class="plsl${n ? '' : ' out'}" data-act="editSlip" data-id="${o.id}" data-k="${esc(x.id)}">
+    <span class="pln">${n ? 'Lần ' + n : 'Không tính'}</span>
+    <span class="grow"><b>${fmtDate(x.date)}</b>${x.by ? ' · ' + esc(PLEDGE_BY[x.by]) : ''}${
+      n ? '' : x.date < o.date ? ' · trước ngày cam kết' : ' · ngoài thời gian đếm'}${
+      x.note ? `<span class="plnote">${nl(x.note)}</span>` : ''}</span>
+    <span class="plpen">✎</span>
+  </div>`;
+}
 function pledgeCard(o){
-  const st = pledgeStats(o), a = areaOf(o.areaId);
-  const slips = pledgeSlips(o).reverse();
-  const nowTxt = st.last === today() ? 'vừa tái phạm hôm nay'
-    : st.now === 0 ? 'hứa hôm nay' : 'ngày giữ lời';
-  return `<div class="card pl${o.strict ? ' strict' : ''}${st.last === today() ? ' hot' : ''}">
+  const st = pledgeStats(o), a = areaOf(o.areaId), hot = st.last === today();
+  /* đánh số theo thứ tự thời gian, hiện thì mới nhất lên đầu */
+  let n = 0;
+  const rows = pledgeSlips(o).map(x => [x, x.date >= o.date && x.date <= today() ? ++n : 0]).reverse();
+  const full = !!S.allSlips[o.id], open = !!S.openPledge[o.id];
+  const cap = st.wait ? 'ngày nữa bắt đầu' : hot ? 'vừa tái phạm hôm nay'
+            : st.now === 0 ? 'hứa hôm nay' : 'ngày giữ lời';
+  /* cam kết chung thì phải biết ai là người dính. Lần cả hai cùng dính để
+     riêng một mục, để mấy con số cộng lại đúng bằng tổng số lần. */
+  const by = Object.keys(PLEDGE_BY).filter(k => st.by[k]).map(k => PLEDGE_BY[k] + ' ' + st.by[k]).join(', ');
+  const facts = st.wait ? [`Bắt đầu đếm từ <b>${fmtDate(o.date)}</b>`]
+    : !st.slips ? [`<b style="color:var(--ok)">Chưa tái phạm lần nào</b>`]
+    : [`<b style="color:var(--bad)">Tái phạm ${st.slips} lần</b>${
+         o.who === 'ca2' && by ? ' · ' + by : ''}`,
+       `Gần nhất ${hot ? 'hôm nay' : fmtDate(st.last)}`,
+       st.best > st.now ? `Lâu nhất giữ được ${st.best} ngày` : ''];
+  return `<div class="card pl${o.strict ? ' strict' : ''}${hot ? ' hot' : ''}">
     <div class="plhd" data-act="editPledge" data-id="${o.id}">
-      <div class="plt">${nl(o.text)}</div>
-      <div class="dim">${esc(PLEDGE_WHO[o.who])} · cam kết ${fmtDate(o.date)}${a ? ' · ' + esc(a.name) : ''}</div>
+      <div class="plt grow">${nl(o.text)}</div>
+      <button class="plpen" data-act="editPledge" data-id="${o.id}" title="Sửa cam kết" aria-label="Sửa cam kết">✎</button>
     </div>
-    ${o.strict ? `<div class="plrule">🔒 Không ngoại lệ — tái phạm vì bất kỳ lý do gì cũng là sai</div>` : ''}
-    <div class="plstat">
-      <div class="pls"><b>${st.now}</b><span>${nowTxt}</span></div>
-      <div class="pls${st.slips ? ' bad' : ''}"><b>${st.slips}</b><span>lần tái phạm</span></div>
-      <div class="pls"><b>${st.best}</b><span>ngày giữ lâu nhất</span></div>
+    <div class="plmeta">${esc(PLEDGE_WHO[o.who])} · từ ${fmtDate(o.date)}${a ? ' · ' + esc(a.name) : ''}${
+      o.strict ? ' <span class="chip bad">🔒 Không ngoại lệ</span>' : ''}</div>
+    <div class="plmain">
+      <div class="plnum${hot ? ' bad' : ''}"><b>${st.wait || st.now}</b><span>${cap}</span></div>
+      <div class="plfacts">${facts.filter(Boolean).map(x => `<div>${x}</div>`).join('')}</div>
     </div>
     ${o.consequence ? `<div class="plline"><b>Nếu tái phạm:</b> ${nl(o.consequence)}</div>` : ''}
-    ${o.story || o.before ? `<div class="plline dim">${o.before ? `Trước khi cam kết đã dính ${o.before} lần. ` : ''}${
-      o.story ? nl(o.story) : ''}</div>` : ''}
-    <button class="btn full plbtn" data-act="pledgeSlip" data-id="${o.id}">✕ Ghi một lần tái phạm</button>
-    ${slips.length ? `<div class="plslips">${slips.map((x, i) => `
-      <div class="plsl" data-act="editSlip" data-id="${o.id}" data-k="${esc(x.id)}">
-        <span class="pln">Lần ${slips.length - i}</span>
-        <span class="grow"><b>${fmtDate(x.date)}</b>${x.note ? ' — ' + esc(x.note) : ''}</span>
-      </div>`).join('')}</div>` : ''}
+    ${st.wait ? '' : `<button class="btn full plbtn" data-act="pledgeSlip" data-id="${o.id}">✕ Ghi một lần tái phạm</button>`}
+    ${rows.length ? `<div class="plslips">${
+      (full ? rows : rows.slice(0, SLIP_SHOW)).map(([x, k]) => pledgeSlipRow(o, x, k)).join('')}</div>` : ''}
+    ${rows.length > SLIP_SHOW ? `<button class="plmore" data-act="allSlips" data-id="${o.id}">${
+      full ? 'Thu gọn ▴' : 'Xem cả ' + rows.length + ' lần ▾'}</button>` : ''}
+    ${o.story || o.before ? `<button class="plmore" data-act="pledgeWhy" data-id="${o.id}" aria-expanded="${open}">${
+      open ? 'Thu gọn ▴' : 'Vì sao có cam kết này ▾'}</button>
+      ${open ? `<div class="plline dim" style="margin-top:4px">${
+        o.before ? `Trước khi cam kết đã dính ${o.before} lần. ` : ''}${o.story ? nl(o.story) : ''}</div>` : ''}` : ''}
+  </div>`;
+}
+/* đã cất: chỉ còn một dòng tổng kết, muốn đếm tiếp thì lấy lại */
+function pledgeOffCard(o){
+  const st = pledgeStats(o);
+  return `<div class="card pl off">
+    <div class="plhd" data-act="editPledge" data-id="${o.id}"><div class="plt grow">${nl(o.text)}</div></div>
+    <div class="plmeta">${esc(PLEDGE_WHO[o.who])} · ${fmtDate(o.date)} → ${fmtDate(o.offAt)} · ${
+      st.slips ? 'tái phạm ' + st.slips + ' lần' : 'không tái phạm lần nào'}${
+      st.now ? ' · đang giữ được ' + st.now + ' ngày thì cất' : ''}</div>
+    <button class="btn sm" style="margin-top:10px" data-act="pledgeOff" data-id="${o.id}">↩ Lấy lại, đếm tiếp</button>
   </div>`;
 }
 function vPledges(){
-  const list = pledgeList(S.area);
+  const live = pledgeList(S.area), off = pledgeList(S.area, true);
   const addBtn = `<button class="btn pri" data-act="addPledge">🤝 Ghi một cam kết</button>`;
-  if (!list.length && pledges().length) return `<div class="empty"><b>Mảng này chưa có cam kết riêng</b>
+  if (!live.length && !off.length && pledges().length) return `<div class="empty"><b>Mảng này chưa có cam kết riêng</b>
     Các mảng khác có ${pledges().length} cam kết.
     <div class="btns" style="justify-content:center;margin-top:14px">
       <button class="btn" data-act="area" data-id="all">Xem tất cả</button>${addBtn}</div></div>`;
-  if (!list.length) return `<div class="empty"><b>Sổ cam kết còn trống</b>
+  if (!live.length && !off.length) return `<div class="empty"><b>Sổ cam kết còn trống</b>
     Ghi những điều hai vợ chồng đã thống nhất sẽ không tái phạm nữa.<br>
     Ví dụ: <i>“Không chat trên nhóm khi đang vận hành gym.”</i><br>
     Đã hứa là giữ — tái phạm vì bất kỳ lý do gì cũng là sai.
     <div class="btns" style="justify-content:center;margin-top:14px">${addBtn}</div></div>`;
-  return `<div class="btns" style="margin-bottom:12px">${addBtn.replace('btn pri', 'btn pri grow')}</div>`
-    + list.map(pledgeCard).join('') + `<div style="height:56px"></div>`;
+  let h = `<div class="btns" style="margin-bottom:12px">${addBtn.replace('btn pri', 'btn pri grow')}</div>`
+    + live.map(pledgeCard).join('');
+  if (!live.length) h += `<div class="empty" style="padding:22px">Mọi cam kết ở đây đều đã cất đi.</div>`;
+  if (off.length){
+    h += secHd('Đã cất — ' + off.length,
+      `<button data-act="showOffPledge">${S.showOffPledge ? 'Thu gọn ▲' : 'Xem ▼'}</button>`);
+    if (S.showOffPledge) h += off.map(pledgeOffCard).join('');
+  }
+  return h + `<div style="height:56px"></div>`;
 }
 
 /* ---------------- CÂN NẶNG ---------------- */

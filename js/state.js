@@ -146,6 +146,21 @@ function ymd(d){
   return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
 }
 const today = () => ymd(new Date());
+/* Mốc giờ lưu trong bản ghi là giờ quốc tế ("…T23:30:00.000Z"). Cắt thẳng 10
+   ký tự đầu thì từ 0h tới 7h sáng ra nhầm hôm trước — phải đổi về giờ máy. */
+function localDay(ts){
+  const s = String(ts || '');
+  if (!/T.*Z$/.test(s)) return s.slice(0,10);
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? '' : ymd(d);
+}
+const hhmmOf = d => String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0');
+/* Ngày d tháng m năm y. Tháng không có ngày đó (31/2, 29/2 năm thường) thì lấy
+   ngày cuối tháng — "2027-02-31" là một chuỗi không ứng với ngày nào cả. */
+function isoClamp(y, m, d){
+  const last = new Date(y, m, 0).getDate();
+  return y + '-' + String(m).padStart(2,'0') + '-' + String(Math.min(d, last)).padStart(2,'0');
+}
 function fmtDate(iso){ if(!iso) return ''; const p = String(iso).slice(0,10).split('-'); return `${p[2]}/${p[1]}/${p[0]}`; }
 function dayDiff(iso){
   if(!iso) return null;
@@ -176,8 +191,11 @@ function nthWeekday(y, mo, wd, ord){
   /* tháng nào cũng có đủ bốn lần mỗi thứ, nhưng cứ chặn cho chắc */
   return d.getMonth() === mo ? ymd(d) : null;
 }
-/* một bước lặp, không quan tâm quá khứ hay tương lai */
-function stepRepeat(iso, code){
+/* Một bước lặp, không quan tâm quá khứ hay tương lai.
+   `dom` là ngày trong tháng mà việc hằng tháng / hằng năm thật sự muốn. Thiếu
+   nó thì chỉ biết bước từ ngày đang đứng: 31/1 → 28/2 → 28/3 → 28/4, đi qua
+   tháng 2 một lần là việc "cuối tháng" mất luôn ngày 31. */
+function stepRepeat(iso, code, dom){
   const ord = monthlyOrd(code);
   if (ord){
     const d = new Date(String(iso).slice(0,10) + 'T00:00:00');
@@ -185,11 +203,14 @@ function stepRepeat(iso, code){
     return nthWeekday(nx.getFullYear(), nx.getMonth(), d.getDay(), ord) || addMonths(iso, 1);
   }
   const unit = code[0], n = +code.slice(1) || 1;
-  return unit === 'd' ? addDays(iso, n)
-       : unit === 'w' ? addDays(iso, 7*n)
-       : unit === 'm' ? addMonths(iso, n)
-       : addMonths(iso, 12*n);
+  if (unit === 'd') return addDays(iso, n);
+  if (unit === 'w') return addDays(iso, 7*n);
+  const nx = addMonths(iso, unit === 'm' ? n : 12*n);
+  return dom ? isoClamp(+nx.slice(0,4), +nx.slice(5,7), dom) : nx;
 }
+/* Ngày trong tháng mà việc này muốn: ghi lại ở `dom` lúc tick, chưa có thì là
+   ngày của hạn hiện tại. 0 = loại lặp không cần (theo ngày, tuần, thứ). */
+const domOf = t => t && /^[my]\d/.test(t.repeat || '') ? (+t.dom || +String(t.due || '').slice(8,10) || 0) : 0;
 /* Chọn "tuần cuối" mà ngày hạn đang ở giữa tháng thì hạn phải nhảy về đúng
    mốc đó ngay lúc lưu. Không nắn thì mốc ĐẦU TIÊN đã sai, và vì mọi mốc sau
    đều đếm từ nó nên cả chuỗi lệch một nhịp mà nhìn vào không thấy vì sao. */
@@ -214,11 +235,19 @@ function repeatText(t){
   const wd = new Date(day + 'T00:00:00').getDay();
   return WDAY_NAME[wd] + ' ' + ORD_NAME[ord] + ' hằng tháng';
 }
-function nextRepeat(iso, code){
+function nextRepeat(iso, code, dom){
   if (!code) return null;
   let base = iso || today(), guard = 0;
   // luôn nhảy tới mốc trong tương lai (tránh dồn việc khi bỏ lỡ nhiều kỳ)
-  do { base = stepRepeat(base, code); } while (dayDiff(base) < 0 && ++guard < 400);
+  do { base = stepRepeat(base, code, dom); } while (dayDiff(base) < 0 && ++guard < 400);
+  return base;
+}
+/* Hạn kế tiếp SAU KHI tick xong — phải nằm sau hôm nay, không được trùng hôm
+   nay. Việc hằng ngày trễ một hôm mà tick xong lại hẹn đúng hôm nay thì mai nó
+   vẫn trễ một hôm, tick mãi không đuổi kịp và chuỗi 🔥 cứ đứng ở 1. */
+function nextAfterDone(iso, code, dom){
+  let base = nextRepeat(iso, code, dom), guard = 0;
+  while (base && dayDiff(base) <= 0 && ++guard < 4000) base = stepRepeat(base, code, dom);
   return base;
 }
 
@@ -295,10 +324,11 @@ function taskDatesIn(t, from, to){
     if (t.due >= from && t.due <= to) out.push(t.due);
     return out;
   }
+  const dom = domOf(t);
   let d = t.due, guard = 0;
-  while (d < from && guard++ < 3000) d = stepRepeat(d, t.repeat);
+  while (d < from && guard++ < 3000) d = stepRepeat(d, t.repeat, dom);
   guard = 0;
-  while (d <= to && guard++ < 200){ out.push(d); d = stepRepeat(d, t.repeat); }
+  while (d <= to && guard++ < 200){ out.push(d); d = stepRepeat(d, t.repeat, dom); }
   if (t.due >= from && t.due <= to && !out.includes(t.due)) out.unshift(t.due);
   if (skip || eff !== t.due){
     const i = out.indexOf(t.due);
@@ -312,14 +342,8 @@ function taskDatesIn(t, from, to){
 function occasionDatesIn(o, from, to){
   const out = [];
   for (let y = +from.slice(0,4) - 1; y <= +to.slice(0,4) + 1; y++){
-    let iso;
-    if (o.cal === 'lunar'){
-      const r = lunar2solar(o.day, o.month, y, 0);
-      if (!r[0]) continue;
-      iso = `${r[2]}-${String(r[1]).padStart(2,'0')}-${String(r[0]).padStart(2,'0')}`;
-    } else {
-      iso = `${y}-${String(o.month).padStart(2,'0')}-${String(o.day).padStart(2,'0')}`;
-    }
+    const iso = o.cal === 'lunar' ? lunarIso(o.day, o.month, y) : isoClamp(y, +o.month, +o.day);
+    if (!iso) continue;
     if (iso >= from && iso <= to && !out.includes(iso)) out.push(iso);
   }
   return out;
@@ -330,7 +354,7 @@ function birthdayDatesIn(p, from, to){
   const md = String(p.birthday).slice(5);
   const out = [];
   for (let y = +from.slice(0,4); y <= +to.slice(0,4); y++){
-    const iso = `${y}-${md}`;
+    const iso = isoClamp(y, +md.slice(0,2), +md.slice(3,5));
     if (iso >= from && iso <= to) out.push(iso);
   }
   return out;
@@ -355,10 +379,9 @@ function dueText(iso){
 function nextBirthday(iso){
   if(!iso) return null;
   const p = String(iso).slice(0,10).split('-'); if (p.length < 3) return null;
-  const nowD = new Date(today()+'T00:00:00');
-  let d = new Date(nowD.getFullYear(), +p[1]-1, +p[2]);
-  if (d < nowD) d = new Date(nowD.getFullYear()+1, +p[1]-1, +p[2]);
-  return Math.round((d-nowD)/86400000);
+  const m = +p[1], d = +p[2], y = +today().slice(0,4); if (!m || !d) return null;
+  const next = isoClamp(y, m, d);
+  return dayDiff(next < today() ? isoClamp(y + 1, m, d) : next);
 }
 function initials(name){
   /* Bỏ ngoặc và dấu câu trước đã: "Cô Tư (dì ruột)" phải ra CT chứ không phải "(R" */
@@ -367,6 +390,8 @@ function initials(name){
   return (w.length > 1 ? w[w.length-2][0] + w[w.length-1][0] : w[0].slice(0,2)).toUpperCase();
 }
 function toast(msg, ms){
+  /* cùng một chỗ trên màn hình: cái mới thay cái cũ, không đè lên nhau */
+  document.querySelectorAll('.toast').forEach(x => x.remove());
   const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
   document.body.appendChild(t); setTimeout(() => t.remove(), ms || 2100);
 }
@@ -376,7 +401,7 @@ function toast(msg, ms){
    máy chủ, để biết web đã kéo bản mới về chưa hay chỉ là máy mình còn giữ
    bản cũ. Dạng: ngày.lần-trong-ngày — so bằng buildNewer() trong app.js,
    phần ngày so bằng chữ còn phần lần-trong-ngày so bằng số. */
-const APP_BUILD = '2026-12-20.1';
+const APP_BUILD = '2026-12-22.1';
 
 /* Giờ trong header Last-Modified của máy chủ → "14:32 21/08/2026" */
 function httpTime(v){
@@ -612,9 +637,18 @@ function ensure(){
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(o.date || ''))) o.date = o.createdAt || today();
     o.before = Math.max(0, Math.round(+o.before || 0));
     o.strict = o.strict !== false;
+    /* đã cất xuống cuối sổ thì thôi đếm, dừng ở ngày cất */
+    o.off = !!o.off;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(o.offAt || ''))) o.offAt = o.off ? today() : '';
+    /* Vá ngay trên từng lần tái phạm chứ không dựng cái mới: hàm này chạy sau
+       mỗi lượt đồng bộ, thay object đi thì form đang mở ghi vào cái đã bỏ. */
     o.slips = (Array.isArray(o.slips) ? o.slips : [])
-      .filter(x => x && /^\d{4}-\d{2}-\d{2}$/.test(String(x.date || '')))
-      .map(x => ({id:String(x.id || uid()), date:x.date, note:typeof x.note === 'string' ? x.note : ''}));
+      .filter(x => x && /^\d{4}-\d{2}-\d{2}$/.test(String(x.date || '')));
+    o.slips.forEach(x => {
+      x.id = String(x.id || uid());
+      if (typeof x.note !== 'string') x.note = '';
+      if (x.by !== undefined && !PLEDGE_WHO[x.by]) delete x.by;
+    });
     if (!o.text.trim()) o.deleted = true;
   });
   /* Cân nặng. Một ngày một bản ghi, id suy ra từ chính ngày đó — cân trên
@@ -830,7 +864,7 @@ const stuckLate = t => { const d = taskSortDay(t); return d ? Math.max(0, -dayDi
 function taskSortDay(t){
   const d = taskDay(t);
   if (!t || !taskSkipped(t)) return d;
-  return t.repeat ? (nextRepeat(String(t.due || '').slice(0,10), t.repeat) || d) : d;
+  return t.repeat ? (nextRepeat(String(t.due || '').slice(0,10), t.repeat, domOf(t)) || d) : d;
 }
 /* Nặng tới đâu: mỗi lần bấm dời tính bằng ba ngày trễ. Dời là hành động có
    ý thức — mình nhìn thấy việc đó rồi cố ý đẩy đi; còn trễ thì có khi chỉ
@@ -992,14 +1026,17 @@ function daysText(days){
   if (d.length === 2 && d.includes(6) && d.includes(0)) return 'cuối tuần';
   return d.map(x => (WDAYS.find(w => w[0] === x) || [])[1]).join(' · ');
 }
-/* Lần chạy kế tiếp của một lời nhắc, tính từ bây giờ */
+/* Lần chạy kế tiếp của một lời nhắc, tính từ bây giờ — theo đúng giờ thật của
+   từng ngày, kể cả mốc đã dời riêng hay bỏ riêng. Dò hai tuần chứ không phải
+   một: việc mỗi tuần một lần mà tuần này bỏ thì lần tới nằm ở tuần sau. */
 function reminderNext(r){
   if (!r.enabled || !(r.days || []).length) return null;
-  const [hh, mm] = String(r.time || '08:00').split(':').map(Number);
   const now = new Date();
-  for (let i = 0; i < 8; i++){
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, hh || 0, mm || 0, 0, 0);
-    if (r.days.includes(d.getDay()) && d > now) return d;
+  for (let i = 0; i < 15; i++){
+    const day = addDays(today(), i), at = hhmm2min(remTimeOn(r, day));
+    if (at === null) continue;
+    const d = new Date(day + 'T00:00:00'); d.setMinutes(at);
+    if (d > now) return d;
   }
   return null;
 }
@@ -1960,23 +1997,31 @@ function insightList(areaId, off){
    ============================================================ */
 const PLEDGE_WHO = {vo:'Vợ', minh:'Mình', ca2:'Cả hai vợ chồng'};
 function pledges(){ return alive(db.pledges); }
-/* cam kết không gắn mảng là chuyện chung — lọc mảng nào cũng vẫn hiện */
-function pledgeList(areaId){
-  const A = areaId === undefined ? 'all' : areaId;
+/* cam kết không gắn mảng là chuyện chung — lọc mảng nào cũng vẫn hiện.
+   off = true: lấy những cam kết đã cất, mới cất nằm trên. */
+function pledgeList(areaId, off){
+  const A = areaId === undefined ? 'all' : areaId, day = off ? 'offAt' : 'date';
   return pledges().filter(o => A === 'all' || !o.areaId || o.areaId === A)
-    .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.id).localeCompare(String(a.id)));
+    .filter(o => !!o.off === !!off)
+    .sort((a, b) => String(b[day]).localeCompare(String(a[day])) || String(b.id).localeCompare(String(a.id)));
 }
 const pledgeSlips = o => (o.slips || []).slice().sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
 /* Đang giữ được bao nhiêu ngày, và lâu nhất từng giữ được bao nhiêu ngày.
-   Tái phạm ngay hôm hứa vẫn tính là một lần, chuỗi về 0. */
+   Tái phạm ngay hôm hứa vẫn tính là một lần, chuỗi về 0. Mọi thứ đếm từ ngày
+   hứa: dời ngày hứa về sau (hứa lại từ đầu) thì mấy lần cũ vẫn nằm trong sổ
+   nhưng không tính vào lời hứa mới. Đã cất thì dừng đếm ở ngày cất.
+   wait = còn mấy ngày nữa mới bắt đầu, cho lời hứa hẹn trước ("từ đầu năm sau"). */
 function pledgeStats(o){
-  const sl = pledgeSlips(o).filter(x => x.date >= o.date);
+  const end = o.off && o.offAt ? o.offAt : today();
+  const sl = pledgeSlips(o).filter(x => x.date >= o.date && x.date <= end);
   const marks = [o.date, ...sl.map(x => x.date)];
   const gap = (a, b) => Math.max(0, Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000));
-  const now = gap(marks[marks.length - 1], today());
+  const now = gap(marks[marks.length - 1], end), by = {};
   let best = now;
   for (let i = 1; i < marks.length; i++) best = Math.max(best, gap(marks[i - 1], marks[i]));
-  return {now, best, slips:(o.slips || []).length, last:sl.length ? sl[sl.length - 1].date : ''};
+  sl.forEach(x => { if (x.by) by[x.by] = (by[x.by] || 0) + 1; });
+  return {now, best, slips:sl.length, last:sl.length ? sl[sl.length - 1].date : '', by,
+          wait:Math.max(0, dayDiff(o.date))};
 }
 /* ============================================================
    CÂN NẶNG
@@ -2140,10 +2185,11 @@ function calendarMap(from, to, areaId){
   const colorOf = id => (areaOf(id) || {}).color || 'var(--acc)';
 
   byArea(tasks(), areaId || 'all').forEach(t => {
-    const seen = new Set();
+    /* kỳ hiện tại nằm ở ngày ĐÃ dời riêng (nếu có), không phải ở hạn gốc */
+    const seen = new Set(), cur = taskDay(t);
     taskDatesIn(t, from, to).forEach(d => {
       seen.add(d);
-      const ghost = !!t.repeat && d !== t.due;   // kỳ lặp trong tương lai
+      const ghost = !!t.repeat && d !== cur;     // kỳ lặp trong tương lai
       /* Mang theo cả bản ghi để lịch vẽ được ba dấu ▲ ‼ ⚑ — nhưng CHỈ ở kỳ
          hiện tại. Kỳ lặp tháng sau mà cắm cờ "trễ" thì nó nói dối: cái trễ
          là kỳ này, không phải kỳ đó. */
@@ -2205,7 +2251,7 @@ function searchAll(q, limit){
 
   tasks().forEach(t => { if (hit(t.title, t.note, areaName(t.areaId)))
     out.push({kind:'task', id:t.id, title:t.title,
-      sub:(t.done ? 'đã xong' : t.due ? dueText(t.due) : 'không hạn')
+      sub:(t.done ? 'đã xong' : t.due ? dueText(taskSortDay(t)) : 'không hạn')
           + (areaName(t.areaId) ? ' · ' + areaName(t.areaId) : ''),
       color:(areaOf(t.areaId)||{}).color || 'var(--ok)'}); });
 
@@ -2229,11 +2275,14 @@ function searchAll(q, limit){
       sub:'Sổ bài học · ' + (o.off ? 'không còn đúng' : 'Module ' + o.lv),
       color:(areaOf(o.areaId)||{}).color || 'var(--acc)'}); });
 
-  pledges().forEach(o => { if (hit(o.text, o.story, o.consequence, areaName(o.areaId)))
+  pledges().forEach(o => { if (hit(o.text, o.story, o.consequence, areaName(o.areaId),
+      o.slips.map(x => x.note).join(' '))){
+    const n = pledgeStats(o).slips;
     out.push({kind:'pledge', id:o.id, title:o.text,
       sub:'Cam kết · ' + PLEDGE_WHO[o.who] + ' · từ ' + fmtDate(o.date) +
-          (o.slips.length ? ' · tái phạm ' + o.slips.length + ' lần' : ''),
-      color:'var(--bad)'}); });
+          (n ? ' · tái phạm ' + n + ' lần' : '') + (o.off ? ' · đã cất' : ''),
+      color:'var(--bad)'});
+  }});
 
   ideas().forEach(i => { const g = ideaGroupOf(i);
     if (hit(i.title, i.detail, i.plan, g && g.name))
@@ -2327,7 +2376,7 @@ function areaStats(days){
     log.forEach(d => { if (d >= win) hit(t.areaId, d); });
   });
   cards().forEach(c => {
-    const upd = (c.updatedAt || '').slice(0,10);
+    const upd = localDay(c.updatedAt);
     if (c.col !== 'done'){ find(c.areaId).open++; if (c.due && dayDiff(c.due) < 0) find(c.areaId).late++; }
     if (upd >= win) hit(c.areaId, upd);
   });
