@@ -93,7 +93,7 @@ if ($chatId === '' || $chatId !== $confChat) { echo '{}'; exit; }
    một ngày vào nhật ký, còn chuỗi 🔥 để app tự tính từ nhật ký đó — như
    vậy chỉ có một chỗ duy nhất biết luật tính chuỗi. */
 if (preg_match('#^remdone:(.+)$#', $data, $m)) {
-  $r = doRemDone($m[1]);
+  $r = giuSo(fn() => doRemDone($m[1]));
   $ok = !empty($r['ok']); $already = !empty($r['already']);
   $khi = $already ? (string)($r['khi'] ?? '') : '';
 
@@ -125,29 +125,22 @@ if (preg_match('#^idea:(go|drop|snz):([^:]+)(?::([dwmy]\d+))?$#', $data, $m)) {
   /* chỉ nhận đúng các mức đã bày ra, không để ai gõ tay mã khác vào */
   if ($what === 'snz' && !in_array($code, ['m1', 'm3', 'm6', 'y1'], true)) { echo '{}'; exit; }
 
-  $st = db()->prepare('SELECT data FROM items WHERE kind = ? AND item_id = ?');
-  $st->execute(['ideas', $ideaId]);
-  $row = $st->fetch();
-
   $ok = false; $said = ''; $note = '';
-  if ($row) {
-    $idea = json_decode((string)$row['data'], true);
-    if (is_array($idea) && empty($idea['deleted'])) {
-      if ($what === 'go')        { $idea['status'] = 'doing'; $idea['reviewAt'] = '';
-                                   $said = 'Bắt tay làm ✓'; $note = '▶ <b>Triển khai</b>'; }
-      elseif ($what === 'drop')  { $idea['status'] = 'drop';  $idea['reviewAt'] = '';
-                                   $said = 'Đã gác lại'; $note = '🗄 <b>Đã gác lại</b>'; }
-      else {
-        $idea['reviewAt'] = stepRepeat(date('Y-m-d'), $code);
-        $when = date('d/m/Y', strtotime($idea['reviewAt']));
-        $said = 'Hẹn xem lại ' . $when; $note = '⏰ <b>Hẹn xem lại ' . $when . '</b>';
-      }
-      $idea['updatedAt'] = isoNow();
-      db()->prepare('UPDATE items SET data = ?, updated_at = ? WHERE kind = ? AND item_id = ?')
-          ->execute([json_encode($idea, JSON_UNESCAPED_UNICODE), $idea['updatedAt'], 'ideas', $ideaId]);
-      $ok = true;
+  giuSo(function () use ($what, $ideaId, $code, &$ok, &$said, &$note) {
+    $idea = itemGet('ideas', $ideaId);
+    if ($idea === null) return;
+    if ($what === 'go')        { $idea['status'] = 'doing'; $idea['reviewAt'] = '';
+                                 $said = 'Bắt tay làm ✓'; $note = '▶ <b>Triển khai</b>'; }
+    elseif ($what === 'drop')  { $idea['status'] = 'drop';  $idea['reviewAt'] = '';
+                                 $said = 'Đã gác lại'; $note = '🗄 <b>Đã gác lại</b>'; }
+    else {
+      $idea['reviewAt'] = stepRepeat(date('Y-m-d'), $code);
+      $when = date('d/m/Y', strtotime($idea['reviewAt']));
+      $said = 'Hẹn xem lại ' . $when; $note = '⏰ <b>Hẹn xem lại ' . $when . '</b>';
     }
-  }
+    itemPut('ideas', $ideaId, $idea);
+    $ok = true;
+  });
 
   httpPostJson("https://api.telegram.org/bot$token/answerCallbackQuery", [
     'callback_query_id' => $cbId,
@@ -174,8 +167,8 @@ if (preg_match('#^idea:(go|drop|snz):([^:]+)(?::([dwmy]\d+))?$#', $data, $m)) {
 if (preg_match('#^eod:(ok|no):([rt]):(.+)$#', $data, $m)) {
   list(, $what, $k, $eid) = $m;
   $rem = $k === 'r';
-  if ($what === 'ok') $r = $rem ? doRemDone($eid) : doTaskDone('tasks', $eid);
-  else                $r = $rem ? doRemSkip($eid) : doTaskPush($eid);
+  if ($what === 'ok') $r = giuSo(fn() => $rem ? doRemDone($eid) : doTaskDone('tasks', $eid));
+  else                $r = giuSo(fn() => $rem ? doRemSkip($eid) : doTaskPush($eid));
 
   $ok = !empty($r['ok']); $already = !empty($r['already']);
   if (!$ok)          $said = 'Không tìm thấy việc này (có thể đã xoá)';
@@ -219,7 +212,7 @@ if ($act !== '') {
      và giá trị ghi vào bản ghi chắc chắn là cùng một con số */
   $until = $act === 'snz' ? time() + $mins * 60 : 0;
 
-  $r = $act === 'done' ? doTaskDone($kind, $id) : doTaskSnooze($kind, $id, $until);
+  $r = giuSo(fn() => $act === 'done' ? doTaskDone($kind, $id) : doTaskSnooze($kind, $id, $until));
   $ok      = !empty($r['ok']);
   $already = !empty($r['already']);
   $rolled  = (string)($r['rolled'] ?? '');

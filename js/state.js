@@ -401,7 +401,7 @@ function toast(msg, ms){
    máy chủ, để biết web đã kéo bản mới về chưa hay chỉ là máy mình còn giữ
    bản cũ. Dạng: ngày.lần-trong-ngày — so bằng buildNewer() trong app.js,
    phần ngày so bằng chữ còn phần lần-trong-ngày so bằng số. */
-const APP_BUILD = '2026-12-22.1';
+const APP_BUILD = '2026-12-23.1';
 
 /* Giờ trong header Last-Modified của máy chủ → "14:32 21/08/2026" */
 function httpTime(v){
@@ -433,8 +433,17 @@ function blank(){
 }
 let db = blank();
 
-/* mọi bản ghi đều có id + updatedAt + deleted để đồng bộ theo từng dòng */
-function stamp(o){ o.updatedAt = now(); if(!o.id) o.id = uid(); if(o.deleted===undefined) o.deleted = false; return o; }
+/* mọi bản ghi đều có id + updatedAt + deleted để đồng bộ theo từng dòng.
+   Giờ đóng luôn MỚI HƠN bản đang cầm trong tay. Hai máy lệch đồng hồ thì máy
+   chạy chậm sửa lại thứ máy chạy nhanh vừa sửa sẽ ra giờ "cũ hơn": máy chủ bỏ
+   qua, chữ vừa gõ chỉ còn trên đúng máy đó mà không báo gì. Cộng một số lẻ
+   ngẫu nhiên chứ không cộng đúng 1, để hai máy cùng sửa từ một bản không ra
+   trùng giờ mà khác chữ. */
+function stamp(o){
+  const t = Date.now(), cu = Date.parse(o.updatedAt || '');
+  o.updatedAt = new Date(cu >= t ? cu + 1 + Math.floor(Math.random() * 999) : t).toISOString();
+  if(!o.id) o.id = uid(); if(o.deleted===undefined) o.deleted = false; return o;
+}
 function alive(arr){ return (arr||[]).filter(x => !x.deleted); }
 
 function load(){

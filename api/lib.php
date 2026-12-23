@@ -23,6 +23,20 @@ const SNOOZE_MINS = [240 => '4 giờ', 720 => '12 giờ', 1440 => '1 ngày', 432
 /* Cùng định dạng thời gian với JavaScript (…T…Z, có phần nghìn giây) để
    hai bên so sánh chuỗi ngày với nhau lúc nào cũng ra đúng kết quả. */
 function isoNow(int $t = 0): string { return gmdate('Y-m-d\TH:i:s.000\Z', $t ?: time()); }
+/* Giờ đóng cho bản ghi máy chủ vừa sửa: luôn MỚI HƠN bản đang nằm trong sổ.
+   App chỉ nhận bản có giờ mới hơn bản nó đang giữ, mà đồng hồ điện thoại có
+   khi chạy nhanh hơn máy chủ: sửa trong app rồi bấm "Xong" trên Telegram, đóng
+   giờ máy chủ vào thì ra một bản "cũ hơn" — app lặng lẽ bỏ qua, việc vẫn nằm
+   đó như chưa bấm. Cộng một số lẻ ngẫu nhiên chứ không cộng đúng 1: hai nơi cùng
+   sửa từ một bản mà ra trùng giờ thì mỗi máy giữ một nội dung, không ai biết. */
+function isoSau(string $cu): string {
+  $nay = isoNow();
+  if ($cu < $nay) return $nay;
+  $t = strtotime($cu);
+  if ($t === false) return $nay;
+  $ms = (int)substr($cu, 20, 3) + mt_rand(1, 999);
+  return gmdate('Y-m-d\TH:i:s', $t + intdiv($ms, 1000)) . sprintf('.%03dZ', $ms % 1000);
+}
 
 /* Không đặt kiểu trả về "never": kiểu đó cần PHP 8.1, mà vài gói hosting
    vẫn đang chạy 8.0 — sai chỗ này là trắng trang, không báo gì. */
@@ -45,7 +59,49 @@ loadConfig();
 
 $DB_FILE = defined('LH_DB_FILE') ? LH_DB_FILE : __DIR__ . '/data/lifehub.sqlite';
 
-/* ---------------- kết nối ---------------- */
+/* ---------------- kết nối ----------------
+   Có bốn nơi cùng ghi vào một sổ: app trên từng máy, nút bấm Telegram, tin ghi
+   nhanh, và cron. Hai lớp với một hàm dưới đây giữ cho chúng không vấp nhau. */
+
+/* Đọc xong một dòng là đóng con trỏ ngay. Con trỏ còn mở thì kết nối này vẫn
+   đứng ở "ảnh chụp" cũ của sổ; nơi khác ghi xen vào một cái là câu ghi kế tiếp
+   của mình bị từ chối "database is locked" TỨC THÌ, busy_timeout không cứu.
+   Đo thử: tick buổi tối đúng lúc máy khác lưu thì app báo lỗi, dù đã ghi xong.
+   Vì vậy KHÔNG đọc nhiều dòng bằng while (fetch()) — dùng fetchAll(). */
+class LhCau extends PDOStatement {
+  #[\ReturnTypeWillChange]
+  public function fetch(...$a) { $r = parent::fetch(...$a); $this->closeCursor(); return $r; }
+  #[\ReturnTypeWillChange]
+  public function fetchColumn(...$a) { $r = parent::fetchColumn(...$a); $this->closeCursor(); return $r; }
+}
+/* beginTransaction() xin quyền ghi ngay từ đầu. Kiểu mặc định của SQLite đợi
+   tới câu ghi đầu tiên mới xin: đã lỡ đọc trước đó mà nơi khác vừa ghi thì bị
+   từ chối tức thì. Xin từ đầu thì ai tới sau chỉ phải đợi, tối đa 5 giây. */
+class LhKho extends PDO {
+  private $dang = false;
+  public function beginTransaction(): bool { $this->exec('BEGIN IMMEDIATE'); $this->dang = true; return true; }
+  public function commit(): bool { $this->exec('COMMIT'); $this->dang = false; return true; }
+  public function rollBack(): bool {
+    if (!$this->dang) return true;
+    $this->dang = false;
+    try { $this->exec('ROLLBACK'); } catch (Throwable $e) { /* SQLite đã tự huỷ trước đó */ }
+    return true;
+  }
+  public function inTransaction(): bool { return $this->dang; }
+}
+/* Khoá sổ trong lúc làm $viec. Việc nào ĐỌC để quyết định rồi mới GHI (việc này
+   xong chưa, hạn đang là ngày nào…) thì phải khoá TRƯỚC câu đọc. Không khoá thì
+   nơi khác chen được vào giữa: không báo lỗi gì mà một bên mất trắng — bấm "Xong"
+   trên Telegram đè mất chữ vừa sửa trong app, hoặc bấm dời đè mất cái vừa xong.
+   Trong này đừng gọi Telegram hay làm gì chậm: cả app phải đứng đợi. */
+function giuSo(callable $viec) {
+  $p = db();
+  if ($p->inTransaction()) return $viec();
+  $p->beginTransaction();
+  try { $r = $viec(); $p->commit(); return $r; }
+  catch (Throwable $e) { $p->rollBack(); throw $e; }
+}
+
 function db(): PDO {
   static $pdo = null;
   if ($pdo) return $pdo;
@@ -61,9 +117,10 @@ function db(): PDO {
     @file_put_contents($dir . '/.htaccess', "Require all denied\nOrder allow,deny\nDeny from all\n");
 
   try {
-    $pdo = new PDO('sqlite:' . $DB_FILE, null, null, [
+    $pdo = new LhKho('sqlite:' . $DB_FILE, null, null, [
       PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
       PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+      PDO::ATTR_STATEMENT_CLASS => [LhCau::class],
     ]);
   } catch (Throwable $e) {
     fail('Không mở được cơ sở dữ liệu. Kiểm tra quyền ghi của thư mục api/data.', 500);
@@ -147,6 +204,17 @@ function itemsOf(string $kind): array {
     if (is_array($d) && empty($d['deleted'])) $out[] = $d;
   }
   return $out;
+}
+/* Như itemsOf() nhưng đọc lại từng mục đúng lúc tới lượt nó — cho bộ gửi nhắc.
+   Gửi xong tin này mới tới tin kia, mỗi tin nửa giây tới 15 giây: đọc cả mẻ từ
+   đầu thì việc vừa tick xong trong lúc đó vẫn bị nhắc. */
+function itemsTuoi(string $kind): iterable {
+  $st = db()->prepare('SELECT item_id FROM items WHERE kind = ? AND deleted = 0');
+  $st->execute([$kind]);
+  foreach (array_column($st->fetchAll(), 'item_id') as $id) {
+    $d = itemGet($kind, (string)$id);
+    if ($d !== null) yield $d;
+  }
 }
 
 /* ---------------- gửi tin Telegram ---------------- */
@@ -390,15 +458,21 @@ function excWrite(array &$o, string $day, ?array $v): void {
 
 /* ---------------- đọc / ghi một bản ghi ---------------- */
 function itemGet(string $kind, string $id): ?array {
-  $st = db()->prepare('SELECT data FROM items WHERE kind = ? AND item_id = ?');
+  $st = db()->prepare('SELECT data FROM items WHERE kind = ? AND item_id = ? AND deleted = 0');
   $st->execute([$kind, $id]);
   $row = $st->fetch();
   if (!$row) return null;
   $d = json_decode((string)$row['data'], true);
   return (is_array($d) && empty($d['deleted'])) ? $d : null;
 }
+/* Ghi đè cả bản ghi, nên bản cầm trong tay phải đúng là bản đang nằm trong sổ:
+   itemGet() và itemPut() luôn đi chung một giuSo(). Quên thì báo ngay ở đây,
+   chứ để lọt là mất chữ mà không ai biết. */
 function itemPut(string $kind, string $id, array $d): void {
-  $d['updatedAt'] = isoNow();
+  if (!db()->inTransaction()) throw new LogicException('itemPut() phải nằm trong giuSo()');
+  $st = db()->prepare('SELECT updated_at FROM items WHERE kind = ? AND item_id = ?');
+  $st->execute([$kind, $id]);
+  $d['updatedAt'] = isoSau((string)$st->fetchColumn());
   db()->prepare('UPDATE items SET data = ?, updated_at = ? WHERE kind = ? AND item_id = ?')
       ->execute([json_encode($d, JSON_UNESCAPED_UNICODE), $d['updatedAt'], $kind, $id]);
 }
@@ -408,6 +482,8 @@ function itemPut(string $kind, string $id, array $d): void {
    nút dưới từng lời nhắc, và nút trong tin chốt cuối ngày. Hai chỗ tự viết
    lấy là hai chỗ để lệch nhau — mà lệch ở đây nghĩa là bấm nút này thì việc
    lặp nhảy kỳ, bấm nút kia thì không.
+
+   Hàm nào ở đây cũng đọc rồi mới ghi, nên luôn gọi trong giuSo().
 
    Cả bốn đều trả về mảng có 'ok' (tìm thấy việc không) và 'already' (bấm
    vào thứ đã xử rồi) — câu trả lời hiện trên Telegram cần phân biệt hai
@@ -1209,8 +1285,11 @@ function tgRemember(string $key, array $res, string $text): void {
       ->execute([$key, (int)$id, $text, time()]);
   db()->prepare('DELETE FROM tgmsg WHERE at < ?')->execute([time() - 30 * 86400]);
 }
-function tgForget(string $key): void {
-  db()->prepare('DELETE FROM tgmsg WHERE k = ?')->execute([$key]);
+/* Trả true khi chính lần gọi này xoá được khoá */
+function tgForget(string $key): bool {
+  $st = db()->prepare('DELETE FROM tgmsg WHERE k = ?');
+  $st->execute([$key]);
+  return $st->rowCount() > 0;
 }
 /* Sửa tin cũ: thêm dòng kết vào cuối và bỏ bộ nút (không gửi kèm
    reply_markup là Telegram gỡ nút xuống). Quên khoá ngay từ đầu, để hai
@@ -1222,7 +1301,7 @@ function tgSettle(string $key, string $note): bool {
   $st->execute([$key]);
   $row = $st->fetch();
   if (!$row || empty($row['msg'])) return false;
-  tgForget($key);
+  if (!tgForget($key)) return false;       // nơi khác vừa nhận sửa tin này rồi
   /* Chờ ngắn thôi: lượt đồng bộ của app đang đợi ở đầu kia, mà gỡ nút chỉ
      là chuyện làm đẹp — hỏng thì lần bấm sau webhook vẫn sửa được. */
   $res = httpPostJson("https://api.telegram.org/bot$token/editMessageText", [
@@ -1583,6 +1662,21 @@ function eodButtons(array $left, array $un): ?array {
   return $rows ?: null;
 }
 
+/* Mỗi lúc chỉ một lượt lịch được chạy. Telegram chậm thì một lượt kéo dài tới
+   mấy phút; lượt sau vào khi lượt trước chưa kịp ghi "đã gửi" là mỗi lời nhắc ra
+   hai tin. Khoá bằng tệp chứ không bằng một dòng trong sổ: lượt trước có chết
+   giữa chừng thì hệ điều hành tự nhả, không bao giờ kẹt. Hosting không cho khoá
+   tệp thì cứ chạy như thường — thà trùng một tin còn hơn mất lời nhắc.
+   Trả false khi đang có lượt khác chạy. */
+function lichGiu() {
+  global $DB_FILE;
+  $f = @fopen($DB_FILE . '.lich', 'c');
+  if (!$f) return null;
+  $ban = 0;
+  if (!@flock($f, LOCK_EX | LOCK_NB, $ban) && $ban) return false;
+  return $f;
+}
+
 function runSchedule(bool $dry = false): array {
   $done = [];
   /* Ghi mốc trước mọi thứ khác: câu hỏi hay gặp nhất khi tin không tới
@@ -1590,6 +1684,8 @@ function runSchedule(bool $dry = false): array {
      Telegram đang tắt hoặc không có gì để gửi. */
   if (!$dry) confSet('last_cron', (string)time());
   if (!confGet('tg_enabled')) return ['skipped' => 'Telegram đang tắt'];
+  $khoa = $dry ? null : lichGiu();          // giữ tới khi hàm này chạy xong
+  if ($khoa === false) return ['skipped' => 'Lượt trước chưa chạy xong'];
 
   /* --- tự dọn tin cũ trong group ---
      Mỗi tiếng một lượt là đủ, và làm TRƯỚC phần gửi: dọn sau thì tin vừa
@@ -1610,7 +1706,7 @@ function runSchedule(bool $dry = false): array {
   $wday  = (int)date('w', $now);       // 0 = Chủ nhật, giống JavaScript
 
   /* --- lời nhắc lặp lại --- */
-  foreach (itemsOf('reminders') as $r) {
+  foreach (itemsTuoi('reminders') as $r) {
     if (empty($r['enabled'])) continue;
     /* Nhịp lặp đã giao cho nhân viên thì không bắn vào group của chủ: họ xem
        trong lịch riêng của họ. Không chặn ở đây thì mỗi sáng group nhận cả
@@ -1645,7 +1741,7 @@ function runSchedule(bool $dry = false): array {
   /* --- nhắc riêng từng đầu việc: đúng ngày hạn, và trước hạn nếu có đặt --- */
   foreach ([['tasks', '✓', 'việc của mình'], ['cards', '👥', 'việc đã giao']] as $spec) {
     list($kind, $icon, $what) = $spec;
-    foreach (itemsOf($kind) as $t) {
+    foreach (itemsTuoi($kind) as $t) {
       $at = taskAtPhp($t);
       if (!preg_match('/^(\d{1,2}):(\d{2})$/', $at, $m)) continue;
       if ($kind === 'tasks' ? !empty($t['done']) : (string)($t['col'] ?? '') === 'done') continue;
@@ -1705,7 +1801,7 @@ function runSchedule(bool $dry = false): array {
      trùng mang theo mốc, nên dời tiếp lần nữa vẫn được nhắc tiếp. */
   foreach ([['tasks', '✓', 'dời · việc của mình'], ['cards', '👥', 'dời · việc đã giao']] as $spec) {
     list($kind, $icon, $what) = $spec;
-    foreach (itemsOf($kind) as $t) {
+    foreach (itemsTuoi($kind) as $t) {
       if ($kind === 'tasks' ? !empty($t['done']) : (string)($t['col'] ?? '') === 'done') continue;
       $when = snoozeAt($t);
       if ($when === 0 || $now < $when || $now - $when > REM_WINDOW) continue;
@@ -1778,7 +1874,7 @@ function runSchedule(bool $dry = false): array {
   if (confGet('tg_escalate')) {
     foreach ([['tasks', 'việc của mình'], ['cards', 'việc đã giao']] as $spec) {
       list($kind, $what) = $spec;
-      foreach (itemsOf($kind) as $t) {
+      foreach (itemsTuoi($kind) as $t) {
         if ($kind === 'tasks' ? !empty($t['done']) : (string)($t['col'] ?? '') === 'done') continue;
         if (taskSkippedPhp($t)) continue;
         $due = taskDayPhp($t);

@@ -1346,6 +1346,8 @@ Xong. Mở app trên trình duyệt, nó sẽ hỏi mật khẩu.
 
 - Dữ liệu vẫn nằm trong máy để app mở nhanh và chạy được khi mất mạng, nhưng bản gốc ở máy chủ.
 - Mỗi bản ghi có mốc thời gian riêng, ai sửa sau thì bản đó thắng. Xoá là đánh dấu xoá nên xoá ở máy này sẽ lan sang máy kia.
+- Mốc đóng vào bản ghi luôn mới hơn bản đang cầm trong tay (`stamp()` ở app, `isoSau()` ở máy chủ), nên hai máy lệch đồng hồ vài phút thì cái sửa sau vẫn thắng.
+- Điện thoại, máy tính, nút Telegram và cron cùng ghi một lúc thì xếp hàng, nơi tới sau đợi tối đa 5 giây chứ không bị từ chối và không đè lên nhau. Viết thêm lệnh nào **đọc rồi mới ghi** thì bọc nó trong `giuSo()` của `api/lib.php`; bên trong đừng gọi Telegram.
 - Đẩy lên sau mỗi thay đổi 2,5 giây; kéo về mỗi 45 giây, mỗi lần mở lại app và mỗi lần có mạng trở lại.
 - Phiên đăng nhập sống 60 ngày. Mất mạng thì vẫn mở được app trong khoảng đó; **hết hạn mà vẫn mất mạng thì phải nhập lại mật khẩu** — không có đường vòng.
 

@@ -899,6 +899,8 @@ function checkPassword(given){
 const PULL_LIMIT = 500, FAIL_MAX = 8, FAIL_WIN = 900, SESSION_DAY = 60;
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const iso = (t) => new Date(t || Date.now()).toISOString();
+/* bản song sinh của isoSau() trong api/lib.php: giờ đóng luôn mới hơn bản đang có */
+const isoSau = cu => { const t = Date.now(), c = Date.parse(cu || ''); return iso(c >= t ? c + 1 + Math.floor(Math.random() * 999) : t); };
 
 function cookieOf(req, name){
   const raw = req.headers.cookie || '';
@@ -980,7 +982,7 @@ function webhook(req, res, body){
           log.push(today_());
           rem.doneLog = log.slice(-80);
           rem.doneTime = today_() + ' ' + hhmmText(new Date().getHours()*60 + new Date().getMinutes());
-          rem.updatedAt = iso();
+          rem.updatedAt = isoSau(rem.updatedAt);
           db().prepare('UPDATE items SET data=?, updated_at=? WHERE kind=? AND item_id=?')
               .run(JSON.stringify(rem), rem.updatedAt, 'reminders', rm[1]);
         }
@@ -1006,7 +1008,7 @@ function webhook(req, res, body){
         if (what === 'go')       { idea.status = 'doing'; idea.reviewAt = ''; said = 'triển khai'; }
         else if (what === 'drop'){ idea.status = 'drop';  idea.reviewAt = ''; said = 'gác lại'; }
         else { idea.reviewAt = stepRepeat(today_(), code); said = 'hẹn lại ' + idea.reviewAt; }
-        idea.updatedAt = iso();
+        idea.updatedAt = isoSau(idea.updatedAt);
         db().prepare('UPDATE items SET data=?, updated_at=? WHERE kind=? AND item_id=?')
             .run(JSON.stringify(idea), idea.updatedAt, 'ideas', ideaId);
         ok = true;
@@ -1029,7 +1031,7 @@ function webhook(req, res, body){
     if (row){
       const item = JSON.parse(row.data);
       if (item && !item.deleted){
-        const now = iso();
+        const now = isoSau(item.updatedAt);
         /* Đã xong rồi thì bấm nữa không ghi thêm gì — bản song sinh của luật
            trong api/webhook.php. Không chặn thì việc lặp lại bị cộng hai lần
            vào nhật ký và hạn nhảy thêm một kỳ nữa. */

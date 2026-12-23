@@ -144,12 +144,18 @@ switch ($action) {
   }
 
   case 'login': {
-    if (failCount() >= FAIL_MAX || failAll() >= FAIL_ALL)
-      fail('Sai quá nhiều lần. Thử lại sau 15 phút.', 429);
+    /* Ghi sẵn một lần sai rồi mới dò mật khẩu, đúng thì xoá đi ở dưới. Đếm
+       trước, ghi sau thì một trăm yêu cầu bắn cùng lúc đều thấy "chưa sai lần
+       nào" và đều được thử, cái trần 8 lần thành ra không có. */
+    $cho = giuSo(function () {
+      if (failCount() >= FAIL_MAX || failAll() >= FAIL_ALL) return false;
+      db()->prepare('INSERT INTO login_fails (ip, at) VALUES (?, ?)')->execute([clientIp(), time()]);
+      return true;
+    });
+    if (!$cho) fail('Sai quá nhiều lần. Thử lại sau 15 phút.', 429);
 
     $pw = (string)($in['password'] ?? '');
     if ($pw === '' || !checkPassword($pw)) {
-      db()->prepare('INSERT INTO login_fails (ip, at) VALUES (?, ?)')->execute([clientIp(), time()]);
       usleep(400000);                        // làm chậm mỗi lần thử
       $left = max(0, FAIL_MAX - failCount());
       fail($left > 0 ? "Sai mật khẩu. Còn $left lần thử." : 'Sai quá nhiều lần. Thử lại sau 15 phút.', 401);
@@ -243,8 +249,8 @@ switch ($action) {
        đang mở transaction là khoá cơ sở dữ liệu suốt mấy giây chờ mạng. */
     $settle = [];
     $today  = date('Y-m-d');
-    $pdo->beginTransaction();
     try {
+      $pdo->beginTransaction();
       foreach ($rows as $r) {
         $kind = (string)($r['kind'] ?? '');
         $id   = (string)($r['item_id'] ?? '');
@@ -282,15 +288,17 @@ switch ($action) {
     /* Telegram hỏng hay chậm cũng không được làm hỏng lượt đồng bộ — dữ liệu
        đã ghi xong rồi, gỡ nút chỉ là chuyện làm đẹp thêm. */
     $gone = 0;
-    foreach ($settle as $x) {
-      if (tgSettle(tgMsgKey($x[0], $x[1]), $x[2])) $gone++;
-      if ($gone >= 8) break;      /* đẩy cả kho lên một lượt cũng không kẹt ở đây */
-    }
-    /* Tin chốt cuối ngày liệt kê nhiều việc, nên không gỡ nút như tin một
-       việc — vẽ lại để việc vừa tick trong app biến khỏi danh sách. Một lần
-       cho cả lượt đẩy, dù có tick mười việc: nó dựng lại từ dữ liệu hiện
-       tại nên vẽ một lần là đủ đúng. */
-    if ($settle) eodRedraw();
+    try {
+      foreach ($settle as $x) {
+        if (tgSettle(tgMsgKey($x[0], $x[1]), $x[2])) $gone++;
+        if ($gone >= 8) break;      /* đẩy cả kho lên một lượt cũng không kẹt ở đây */
+      }
+      /* Tin chốt cuối ngày liệt kê nhiều việc, nên không gỡ nút như tin một
+         việc — vẽ lại để việc vừa tick trong app biến khỏi danh sách. Một lần
+         cho cả lượt đẩy, dù có tick mười việc: nó dựng lại từ dữ liệu hiện
+         tại nên vẽ một lần là đủ đúng. */
+      if ($settle) eodRedraw();
+    } catch (Throwable $e) { /* đã ghi xong rồi, đừng báo hỏng cả lượt */ }
     out(['ok' => true, 'saved' => $saved, 'skipped' => $skipped, 'settled' => $gone, 'now' => isoNow()]);
   }
 
@@ -309,6 +317,7 @@ switch ($action) {
     $f = trim((string)($in['from'] ?? ''));
     $t = trim((string)($in['to'] ?? ''));
     $ok = preg_match('/^\d{1,2}:\d{2}$/', $f) && preg_match('/^\d{1,2}:\d{2}$/', $t);
+    db()->beginTransaction();       // cả bộ vào một lượt, cron không đọc phải nửa cũ nửa mới
     if ($ok) { confSet('work_from', $f); confSet('work_to', $t); }
     /* Bảng bảy thứ: chỉ nhận đúng "HH:MM-HH:MM" hoặc "off", mục nào viết sai
        thì bỏ mục đó chứ không vứt cả bảng — mất im lặng còn tệ hơn. */
@@ -321,6 +330,7 @@ switch ($action) {
       }
       confSet('work_week', json_encode($week, JSON_UNESCAPED_UNICODE));
     }
+    db()->commit();
     out(['ok' => (bool)$ok, 'from' => confGet('work_from', '08:30'),
          'to' => confGet('work_to', '24:00'),
          'week' => json_decode((string)confGet('work_week', '{}'), true) ?: []]);
@@ -328,6 +338,7 @@ switch ($action) {
 
   case 'tg_save': {
     requireAuth();
+    db()->beginTransaction();       // cả bộ vào một lượt, cron không đọc phải nửa cũ nửa mới
     if (isset($in['token']) && trim((string)$in['token']) !== '')
       confSet('tg_token', trim((string)$in['token']));
     confSet('tg_chat',  trim((string)($in['chatId'] ?? '')));
@@ -349,6 +360,7 @@ switch ($action) {
     confSet('tg_staff_weekly', !empty($in['staffWeekly']) ? '1' : '');
     confSet('tg_escalate', !empty($in['escalate']) ? '1' : '');
     confSet('tg_enabled', !empty($in['enabled']) ? '1' : '');
+    db()->commit();
     out(tgState());
   }
 
